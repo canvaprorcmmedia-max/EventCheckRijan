@@ -1913,3 +1913,31 @@ body { background: #f3f8f4; color: var(--rijan-text); }
 .auth-select-hint { border-color: #cfe6d6 !important;background: #f5faf6 !important; }
 .auth-select-hint svg,.auth-loading { color: #168456 !important; }
 .auth-security svg { color: #168456 !important; }
+
+/* Penyesuaian layar kecil dan layar dengan tinggi terbatas. */
+body { min-width: 0; }
+.main-area, .content-area, .panel, .event-banner-copy { min-width: 0; }
+.sidebar { overflow-y: auto; overscroll-behavior: contain; }
+.modal-backdrop { overflow-y: auto; }
+.modal { max-height: calc(100dvh - 36px); overflow-y: auto; }
+.table-wrap { max-width: 100%; -webkit-overflow-scrolling: touch; }
+.invite-qr, .public-invite-qr { max-width: 100%; }
+.invite-qr svg, .public-invite-qr svg { max-width: 100%; height: auto; }
+.event-banner-copy h2, .public-invite-card h1, .public-invite-card h2 { overflow-wrap: anywhere; }
+
+@media (max-width: 800px) {
+  .sidebar { width: min(260px, 90vw); }
+  .page-heading { min-width: 0; flex: 1; }
+  .page-heading p { max-width: none; white-space: normal; overflow: visible; }
+  .topbar { height: auto; min-height: 72px; padding-top: 10px; padding-bottom: 10px; }
+  .topbar-actions { flex-shrink: 0; }
+  .event-banner-copy p { flex-wrap: wrap; }
+}
+
+@media (max-width: 520px) {
+  .auth-panel .auth-role-options { grid-template-columns: 1fr; }
+  .toolbar-search { min-width: 0; }
+  .toolbar-row .btn-secondary, .toolbar-row .btn-primary { white-space: normal; }
+  .modal-actions { flex-wrap: wrap; }
+  .footer { flex-wrap: wrap; }
+}
