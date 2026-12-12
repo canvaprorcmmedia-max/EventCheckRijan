@@ -1,0 +1,37 @@
+.event-logos {
+  display: grid;
+  gap: 1rem;
+  padding: 1rem;
+  border: 1px solid #e2e8e4;
+  border-radius: 0.75rem;
+}
+
+.event-logos__heading h3, .event-logos__heading p, .event-logos p { margin: 0; }
+.event-logos__heading p, .event-logos small, .event-logos__details span { color: #59665f; }
+.event-logos__heading p { margin-top: 0.3rem; }
+.event-logos__error, .event-logos__notice { padding: 0.7rem; border-radius: 0.4rem; }
+.event-logos__error { background: #fff0f0; color: #922; }
+.event-logos__notice { background: #edf8ef; color: #28623a; }
+.event-logos__form { display: grid; gap: 0.6rem; justify-items: start; }
+.event-logos__form label { display: grid; gap: 0.3rem; width: 100%; font-weight: 600; }
+.event-logos__form input[type='text'] { box-sizing: border-box; width: 100%; max-width: 28rem; padding: 0.55rem; border: 1px solid #bac8bf; border-radius: 0.4rem; }
+.event-logos__preview, .event-logos__thumbnail { object-fit: contain; background: #fff; border: 1px solid #e2e8e4; border-radius: 0.4rem; }
+.event-logos__preview { width: 120px; height: 80px; }
+.event-logos__thumbnail { width: 80px; height: 64px; }
+.event-logos__list { display: grid; gap: 0.75rem; list-style: none; margin: 0; padding: 0; }
+.event-logos__item { display: flex; gap: 0.8rem; align-items: center; padding: 0.75rem; border: 1px solid #e2e8e4; border-radius: 0.5rem; }
+.event-logos__details { display: grid; gap: 0.3rem; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.event-logos__flags, .event-logos__actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.event-logos__flags label { white-space: nowrap; }
+.event-logos button { cursor: pointer; padding: 0.45rem 0.7rem; border: 1px solid #bac8bf; border-radius: 0.4rem; background: #fff; color: inherit; }
+.event-logos button:disabled { cursor: not-allowed; opacity: 0.5; }
+.event-logos button:focus-visible, .event-logos input:focus-visible { outline: 2px solid #39794b; outline-offset: 2px; }
+.dashboard-event-logos { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-width: 0; position: relative; z-index: 1; }
+@media (max-width: 800px) {
+  .event-banner { flex-wrap: wrap; }
+  .dashboard-event-logos { flex-basis: 100%; }
+}
+@media (max-width: 600px) {
+  .event-logos__item { flex-wrap: wrap; }
+  .event-logos__actions { width: 100%; }
+}

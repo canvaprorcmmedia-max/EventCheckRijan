@@ -15,6 +15,7 @@ import {
   Link2
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
+import EventLogoManager from './EventLogoManager'
 
 type EventItem = {
   id: string
@@ -33,6 +34,7 @@ export default function EventsPage({ onEventsChanged }: { onEventsChanged?: () =
   const [saving, setSaving] = useState(false)
   const [processingId, setProcessingId] = useState<string | null>(null)
   const [showForm, setShowForm] = useState(false)
+  const [logoEventId, setLogoEventId] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
 
@@ -428,6 +430,18 @@ export default function EventsPage({ onEventsChanged }: { onEventsChanged?: () =
                         {event.location || 'Lokasi belum ditentukan'}
                       </span>
                     </div>
+
+                    <button
+                      type="button"
+                      className="btn-secondary event-logo-toggle"
+                      onClick={() => setLogoEventId(current => current === event.id ? null : event.id)}
+                      aria-expanded={logoEventId === event.id}
+                    >
+                      {logoEventId === event.id ? 'Tutup logo event' : 'Kelola logo event'}
+                    </button>
+                    {logoEventId === event.id && (
+                      <EventLogoManager eventId={event.id} eventName={event.name} onChanged={onEventsChanged} />
+                    )}
 
                     <div className="event-portal-link">
                       <div className="event-portal-link-heading">

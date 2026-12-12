@@ -32,6 +32,45 @@ type ActiveEvent = {
   location: string | null
   status: 'draft' | 'active' | 'archived'
 }
+type BrandingAsset = {
+  id: string
+  display_name: string
+  object_path: string
+  show_on_qr: boolean
+  show_on_report: boolean
+  url: string
+}
+
+async function loadBrandingImage(url: string): Promise<{ data: string; width: number; height: number } | null> {
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(5000) })
+    if (!response.ok) return null
+    const blob = await response.blob()
+    const objectUrl = URL.createObjectURL(blob)
+    try {
+      const image = new Image()
+      await new Promise<void>((resolve, reject) => {
+        image.onload = () => resolve()
+        image.onerror = () => reject(new Error('Gambar tidak dapat dibaca'))
+        image.src = objectUrl
+      })
+      if (!image.naturalWidth || !image.naturalHeight) return null
+      const scale = Math.min(1, 600 / image.naturalWidth, 600 / image.naturalHeight)
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.max(1, Math.round(image.naturalWidth * scale))
+      canvas.height = Math.max(1, Math.round(image.naturalHeight * scale))
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return null
+      ctx.drawImage(image, 0, 0, canvas.width, canvas.height)
+      return { data: canvas.toDataURL('image/png'), width: canvas.width, height: canvas.height }
+    } finally {
+      URL.revokeObjectURL(objectUrl)
+    }
+  } catch {
+    return null
+  }
+}
+
 const PAGE_STORAGE_KEY = 'eventcheckrijan:last-page'
 
 const VALID_PAGES: Page[] = [
@@ -59,6 +98,41 @@ function App() {
   const [activeEvents, setActiveEvents] = useState<ActiveEvent[]>([])
   const [activeEvent, setActiveEvent] = useState<ActiveEvent | null>(null)
   const [eventLoading, setEventLoading] = useState(true)
+  const [branding, setBranding] = useState<{ eventId: string; assets: BrandingAsset[] } | null>(null)
+  const [brandingRefresh, setBrandingRefresh] = useState(0)
+  const brandingAssets = useMemo(() => {
+    if (!activeEvent?.id || branding?.eventId !== activeEvent.id) return []
+    return branding.assets
+  }, [branding, activeEvent?.id])
+
+  useEffect(() => {
+    let cancelled = false
+    const eventId = activeEvent?.id
+    setBranding(null)
+    if (eventId) {
+      void (async () => {
+        try {
+          const { data, error } = await supabase.from('event_branding_assets')
+            .select('id, display_name, object_path, show_on_qr, show_on_report')
+            .eq('event_id', eventId)
+            .order('sort_order', { ascending: true })
+            .order('created_at', { ascending: true })
+            .order('id', { ascending: true })
+          if (error) throw error
+          if (!cancelled) setBranding({
+            eventId,
+            assets: (data || []).map(item => ({
+              ...item,
+              url: supabase.storage.from('eventcheck-branding').getPublicUrl(item.object_path).data.publicUrl
+            }))
+          })
+        } catch {
+          if (!cancelled) setBranding({ eventId, assets: [] })
+        }
+      })()
+    }
+    return () => { cancelled = true }
+  }, [activeEvent?.id, brandingRefresh])
 useEffect(() => {
   try {
     window.localStorage.setItem(PAGE_STORAGE_KEY, page)
@@ -362,16 +436,32 @@ async function downloadInviteQR() {
 
     ctx.fillRect(75, 135, 530, 4)
 
+    // Logo event
+    const qrLogos = brandingAssets.filter(asset => asset.show_on_qr).slice(0, 4)
+    const logoImages = await Promise.all(qrLogos.map(asset => loadBrandingImage(asset.url)))
+    await Promise.all(logoImages.map((logo, index) => new Promise<void>(resolve => {
+      if (!logo) return resolve()
+      const image = new Image()
+      image.onload = () => {
+        const scale = Math.min(100 / image.naturalWidth, 40 / image.naturalHeight)
+        ctx.drawImage(image, 260 + index * 110, 75 - image.naturalHeight * scale / 2, image.naturalWidth * scale, image.naturalHeight * scale)
+        resolve()
+      }
+      image.onerror = () => resolve()
+      image.src = logo.data
+    })))
+
     // Label undangan
+    const textTopY = 190
     ctx.font = 'bold 20px Arial'
-    ctx.fillText('UNDANGAN RESMI', 75, 190)
+    ctx.fillText('UNDANGAN RESMI', 75, textTopY)
 
     // Nama acara
     const eventName = activeEvent?.name || 'Acara EventCheckRijan'
 
     ctx.font = '24px Arial'
     ctx.fillStyle = '#555555'
-    ctx.fillText(eventName.substring(0, 48), 75, 230)
+    ctx.fillText(eventName.substring(0, 48), 75, textTopY + 40)
 
     // Nama tamu
     ctx.fillStyle = '#111111'
@@ -387,7 +477,7 @@ async function downloadInviteQR() {
       nameSize -= 2
     }
 
-    ctx.fillText(inviteGuest.name, 75, 325)
+    ctx.fillText(inviteGuest.name, 75, textTopY + 135)
 
     // Informasi tamu
     ctx.font = '23px Arial'
@@ -396,7 +486,7 @@ async function downloadInviteQR() {
     ctx.fillText(
       inviteGuest.institution || '-',
       75,
-      375
+      textTopY + 185
     )
 
     ctx.font = 'bold 19px Arial'
@@ -405,14 +495,14 @@ async function downloadInviteQR() {
     ctx.fillText(
       `KATEGORI: ${inviteGuest.category}`,
       75,
-      425
+      textTopY + 235
     )
 
     ctx.font = '19px Arial'
     ctx.fillText(
       `KELOMPOK: ${inviteGuest.guestGroup || '-'}`,
       75,
-      465
+      textTopY + 275
     )
 
     // Kode undangan
@@ -535,6 +625,7 @@ const pageContent = () => {
       recent={recent}
       onNavigate={setPage}
       activeEvent={activeEvent}
+      brandingAssets={brandingAssets}
       eventLoading={eventLoading}
     />
   )
@@ -580,11 +671,13 @@ const pageContent = () => {
       guests={guests}
       present={present}
       activeEvent={activeEvent}
+      brandingAssets={brandingAssets}
     />
   )
 }
 
   if (page === 'events') return <EventsPage onEventsChanged={async () => {
+    setBrandingRefresh(value => value + 1)
     const { data } = await supabase.from('events').select('id, name, description, event_date, location, status').eq('status', 'active').order('event_date', { ascending: false })
     const available = (data || []) as ActiveEvent[]
     setActiveEvents(available)
@@ -772,6 +865,7 @@ function Dashboard({
   recent,
   onNavigate,
   activeEvent,
+  brandingAssets,
   eventLoading
 }: {
   guests: Guest[]
@@ -779,6 +873,7 @@ function Dashboard({
   recent: Guest[]
   onNavigate: (p: Page) => void
   activeEvent: ActiveEvent | null
+  brandingAssets: BrandingAsset[]
   eventLoading: boolean
 }) {
   const total = guests.length
@@ -829,6 +924,9 @@ function Dashboard({
     </p>
   </div>
 
+  {brandingAssets.length > 0 && <div className="dashboard-event-logos">
+    {brandingAssets.slice(0, 4).map(asset => <img key={asset.id} src={asset.url} alt={asset.display_name} onError={event => { event.currentTarget.style.display = 'none' }} style={{ width: 54, height: 46, objectFit: 'contain', background: 'white', borderRadius: 6, padding: 4 }} />)}
+  </div>}
   <button
     className="banner-button"
     onClick={() => onNavigate('events')}
@@ -1180,11 +1278,13 @@ function StatusBadge({ status }: { status: Guest['status'] }) { return <span cla
 function Reports({
   guests,
   present,
-  activeEvent
+  activeEvent,
+  brandingAssets
 }: {
   guests: Guest[]
   present: number
   activeEvent: ActiveEvent | null
+  brandingAssets: BrandingAsset[]
 }) {
   const [reportFilter, setReportFilter] = useState<
     'all' | 'present' | 'absent'
@@ -1252,6 +1352,23 @@ function Reports({
 
       const worksheet = workbook.addWorksheet('Laporan Tamu')
 
+      const reportLogos = brandingAssets.filter(asset => asset.show_on_report).slice(0, 4)
+      let lastLogoRow = 0
+      await Promise.all(reportLogos.map(async (asset, index) => {
+        const image = await loadBrandingImage(asset.url)
+        if (!image) return
+        const row = 1 + index
+        try {
+          const imageId = workbook.addImage({ base64: image.data.split(',')[1], extension: 'png' })
+          const scale = Math.min(100 / image.width, 55 / image.height)
+          worksheet.addImage(imageId, { tl: { col: 0, row: row - 1 }, ext: { width: image.width * scale, height: image.height * scale }, editAs: 'absolute' })
+          worksheet.getRow(row).height = 45
+          lastLogoRow = Math.max(lastLogoRow, row)
+        } catch {
+          // Abaikan logo yang gagal tanpa membatalkan ekspor.
+        }
+      }))
+
       worksheet.columns = [
         { key: 'number', width: 8 },
         { key: 'name', width: 28 },
@@ -1264,21 +1381,22 @@ function Reports({
         { key: 'source', width: 16 }
       ]
 
-      worksheet.mergeCells('A1:I1')
-      worksheet.getCell('A1').value = 'LAPORAN KEHADIRAN TAMU'
-      worksheet.getCell('A1').font = {
+      const titleRow = lastLogoRow + 1
+      worksheet.mergeCells(titleRow, 1, titleRow, 9)
+      worksheet.getCell(titleRow, 1).value = 'LAPORAN KEHADIRAN TAMU'
+      worksheet.getCell(titleRow, 1).font = {
         bold: true,
         size: 16
       }
 
-      worksheet.getCell('A2').value = 'Nama Acara'
-      worksheet.getCell('B2').value = eventName
-      worksheet.getCell('A3').value = 'Tanggal Acara'
-      worksheet.getCell('B3').value = eventDate
-      worksheet.getCell('A4').value = 'Jenis Laporan'
-      worksheet.getCell('B4').value = filterLabels[reportFilter]
-      worksheet.getCell('A5').value = 'Jumlah Tamu'
-      worksheet.getCell('B5').value = filteredGuests.length
+      worksheet.getCell(titleRow + 1, 1).value = 'Nama Acara'
+      worksheet.getCell(titleRow + 1, 2).value = eventName
+      worksheet.getCell(titleRow + 2, 1).value = 'Tanggal Acara'
+      worksheet.getCell(titleRow + 2, 2).value = eventDate
+      worksheet.getCell(titleRow + 3, 1).value = 'Jenis Laporan'
+      worksheet.getCell(titleRow + 3, 2).value = filterLabels[reportFilter]
+      worksheet.getCell(titleRow + 4, 1).value = 'Jumlah Tamu'
+      worksheet.getCell(titleRow + 4, 2).value = filteredGuests.length
 
       const headerRow = worksheet.addRow([
         'No',
@@ -1318,7 +1436,7 @@ function Reports({
       })
 
       worksheet.views = [
-        { state: 'frozen', ySplit: 6 }
+        { state: 'frozen', ySplit: headerRow.number }
       ]
 
       const buffer = await workbook.xlsx.writeBuffer()
@@ -1342,7 +1460,7 @@ function Reports({
   }
 
   // EXPORT PDF
-  const exportPDF = () => {
+  const exportPDF = async () => {
     try {
       const pdf = new jsPDF({
         orientation: 'landscape',
@@ -1350,25 +1468,38 @@ function Reports({
         format: 'a4'
       })
 
+      const reportLogos = brandingAssets.filter(asset => asset.show_on_report).slice(0, 4)
+      const images = await Promise.all(reportLogos.map(asset => loadBrandingImage(asset.url)))
+      images.forEach((image, index) => {
+        if (!image) return
+        const scale = Math.min(24 / image.width, 18 / image.height)
+        try {
+          pdf.addImage(image.data, 'PNG', 160 + index * 28, 34, image.width * scale, image.height * scale)
+        } catch {
+          // Abaikan logo yang gagal tanpa membatalkan ekspor.
+        }
+      })
+
+      const textTop = 15
       pdf.setFontSize(16)
-      pdf.text('LAPORAN KEHADIRAN TAMU', 14, 15)
+      pdf.text('LAPORAN KEHADIRAN TAMU', 14, textTop)
 
       pdf.setFontSize(10)
-      pdf.text(`Nama Acara: ${eventName}`, 14, 23)
-      pdf.text(`Tanggal Acara: ${eventDate}`, 14, 29)
+      pdf.text(`Nama Acara: ${eventName}`, 14, textTop + 8)
+      pdf.text(`Tanggal Acara: ${eventDate}`, 14, textTop + 14)
       pdf.text(
         `Jenis Laporan: ${filterLabels[reportFilter]}`,
         150,
-        23
+        textTop + 8
       )
       pdf.text(
         `Jumlah Tamu: ${filteredGuests.length}`,
         150,
-        29
+        textTop + 14
       )
 
       autoTable(pdf, {
-        startY: 36,
+        startY: images.some(Boolean) ? 56 : textTop + 21,
         head: [[
           'No',
           'Nama Tamu',

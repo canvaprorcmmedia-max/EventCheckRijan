@@ -116,7 +116,7 @@ Deno.serve(async (req) => {
 
   // Branding resmi lembaga dan branding event dibaca di server.
   // UUID event tetap tidak dikirim ke browser.
-  const [organizationResult, eventBrandingResult, eventAssetsResult] = await Promise.all([
+  const [organizationResult, eventBrandingResult, eventAssetsResult, eventQrAssetsResult] = await Promise.all([
     supabase
       .from("organization_branding")
       .select("organization_name, official_logo_path")
@@ -132,14 +132,25 @@ Deno.serve(async (req) => {
       .select("display_name, object_path")
       .eq("event_id", event.id)
       .eq("show_on_invitation", true)
-      .order("sort_order", { ascending: true }),
+      .order("sort_order", { ascending: true })
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true }),
+    supabase
+      .from("event_branding_assets")
+      .select("display_name, object_path")
+      .eq("event_id", event.id)
+      .eq("show_on_qr", true)
+      .order("sort_order", { ascending: true })
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true }),
   ])
 
-  if (organizationResult.error || eventBrandingResult.error || eventAssetsResult.error) {
+  if (organizationResult.error || eventBrandingResult.error || eventAssetsResult.error || eventQrAssetsResult.error) {
     console.error("Portal branding lookup warning:",
       organizationResult.error?.message,
       eventBrandingResult.error?.message,
       eventAssetsResult.error?.message,
+      eventQrAssetsResult.error?.message,
     )
   }
 
@@ -150,6 +161,10 @@ Deno.serve(async (req) => {
   const organization = organizationResult.data
   const eventBranding = eventBrandingResult.data
   const eventLogos = (eventAssetsResult.data || []).map((asset) => ({
+    display_name: asset.display_name,
+    logo_url: publicStorageUrl(asset.object_path),
+  })).filter((asset) => asset.logo_url !== null)
+  const eventQrLogos = (eventQrAssetsResult.data || []).map((asset) => ({
     display_name: asset.display_name,
     logo_url: publicStorageUrl(asset.object_path),
   })).filter((asset) => asset.logo_url !== null)
@@ -173,6 +188,7 @@ Deno.serve(async (req) => {
         color_surface: eventBranding?.color_surface || "#FFFFFF",
         color_text: eventBranding?.color_text || "#172B4D",
         event_logos: eventLogos,
+        event_qr_logos: eventQrLogos,
       },
     },
     guest: {

@@ -232,6 +232,8 @@ export default function StaffDashboard({
         .eq('event_id', selectedEvent.id)
         .eq('show_on_invitation', true)
         .order('sort_order', { ascending: true })
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
       if (!active || error || !data) return
       setSelectedEventLogos(data.map(item => ({
         id: item.id,

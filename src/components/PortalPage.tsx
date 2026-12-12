@@ -25,6 +25,7 @@ type PortalBranding = {
   color_surface: string
   color_text: string
   event_logos: Array<{ display_name: string; logo_url: string }>
+  event_qr_logos?: Array<{ display_name: string; logo_url: string }>
 }
 
 type LookupResponse = {
@@ -252,7 +253,7 @@ export default function PortalPage() {
       ctx.fillText('IDENTITAS TAMU UNDANGAN', 272, 150)
 
       // Logo-logo tambahan event (tidak menggantikan logo lembaga).
-      const eventLogos = result.event.branding?.event_logos || []
+      const eventLogos = result.event.branding?.event_qr_logos ?? result.event.branding?.event_logos ?? []
       const logoSlots = eventLogos.slice(0, 4)
       const logoImages = await Promise.all(logoSlots.map(async item => {
         try { return await loadImage(item.logo_url) } catch { return null }
