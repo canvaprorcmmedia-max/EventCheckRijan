@@ -43,6 +43,37 @@ type BrandingAsset = {
   url: string
 }
 
+type CategoryColorToken = {
+  main: string
+  soft: string
+  border: string
+  text: string
+}
+
+const CATEGORY_PALETTE: CategoryColorToken[] = [
+  { main: '#168456', soft: '#ecfdf5', border: '#a7f3d0', text: '#065f46' }, // Emerald
+  { main: '#2563eb', soft: '#eff6ff', border: '#bfdbfe', text: '#1e40af' }, // Sapphire Blue
+  { main: '#7c3aed', soft: '#f5f3ff', border: '#ddd6fe', text: '#5b21b6' }, // Royal Violet
+  { main: '#d97706', soft: '#fffbeb', border: '#fde68a', text: '#92400e' }, // Warm Amber
+  { main: '#e11d48', soft: '#fff1f2', border: '#fecdd3', text: '#9f1239' }, // Rose Pink
+  { main: '#0d9488', soft: '#f0fdfa', border: '#99f6e4', text: '#115e59' }, // Ocean Teal
+  { main: '#4f46e5', soft: '#eef2ff', border: '#c7d2fe', text: '#3730a3' }, // Deep Indigo
+  { main: '#ea580c', soft: '#fff7ed', border: '#fed7aa', text: '#9a3412' }, // Sunset Orange
+]
+
+function getCategoryColor(category: string, orderedCategories?: string[]): CategoryColorToken {
+  const key = category.trim()
+  if (orderedCategories && orderedCategories.length > 0) {
+    const idx = orderedCategories.indexOf(key)
+    if (idx >= 0) return CATEGORY_PALETTE[idx % CATEGORY_PALETTE.length]
+  }
+  let hash = 0
+  for (let i = 0; i < key.length; i++) {
+    hash = ((hash << 5) - hash + key.charCodeAt(i)) | 0
+  }
+  return CATEGORY_PALETTE[Math.abs(hash) % CATEGORY_PALETTE.length]
+}
+
 async function loadBrandingImage(url: string): Promise<{ data: string; width: number; height: number } | null> {
   try {
     const response = await fetch(url, { signal: AbortSignal.timeout(5000) })
@@ -250,15 +281,56 @@ useEffect(() => {
         .single()
       if (!active) return
       setAdminProfile({
+        id: user.id,
         fullName: profileData?.full_name || user.email?.split('@')[0] || 'Admin Rijan',
         email: user.email || '-',
         role: profileData?.role || 'admin',
-        isActive: profileData?.is_active !== false
+        isActive: profileData?.is_active !== false,
+        avatarUrl: typeof user.user_metadata?.avatar_url === 'string' ? user.user_metadata.avatar_url : null
       })
     }
     void loadAdminAccount()
     return () => { active = false }
   }, [])
+
+  async function handleUploadAdminAvatar(file: File) {
+    if (!adminProfile?.id) throw new Error('Sesi akun tidak ditemukan.')
+    const allowedMimes: Record<string, string> = {
+      'image/png': 'png',
+      'image/jpeg': 'jpg',
+      'image/webp': 'webp'
+    }
+    const ext = allowedMimes[file.type]
+    if (!ext) throw new Error('Gunakan file gambar PNG, JPEG, atau WebP.')
+    if (!file.size || file.size > 2 * 1024 * 1024) {
+      throw new Error('Ukuran foto maksimal 2 MiB.')
+    }
+
+    const storagePath = `avatars/${adminProfile.id}/profile.${ext}`
+    const { error: uploadError } = await supabase.storage
+      .from('eventcheck-branding')
+      .upload(storagePath, file, { contentType: file.type, upsert: true })
+    if (uploadError) throw new Error(`Gagal mengunggah foto: ${uploadError.message}`)
+
+    const publicUrl = `${supabase.storage.from('eventcheck-branding').getPublicUrl(storagePath).data.publicUrl}?t=${Date.now()}`
+    const { error: authError } = await supabase.auth.updateUser({
+      data: { avatar_url: publicUrl }
+    })
+    if (authError) throw new Error(`Foto terunggah, tetapi gagal disimpan ke profil: ${authError.message}`)
+
+    setAdminProfile(prev => prev ? { ...prev, avatarUrl: publicUrl } : prev)
+    setNotice('Foto profil admin berhasil diperbarui.')
+  }
+
+  async function handleRemoveAdminAvatar() {
+    if (!adminProfile?.id) return
+    const { error: authError } = await supabase.auth.updateUser({
+      data: { avatar_url: null }
+    })
+    if (authError) throw new Error(`Gagal menghapus foto profil: ${authError.message}`)
+    setAdminProfile(prev => prev ? { ...prev, avatarUrl: null } : prev)
+    setNotice('Foto profil dihapus.')
+  }
 
   // Reset filter saat berpindah event aktif agar daftar tamu tidak tampak kosong.
   useEffect(() => {
@@ -823,6 +895,8 @@ const pageContent = () => {
         }}
         onCheckin={checkIn}
         onInvite={setInviteGuest}
+        onUploadAvatar={handleUploadAdminAvatar}
+        onRemoveAvatar={handleRemoveAdminAvatar}
         onLogout={() => {
           try {
             window.localStorage.removeItem(PAGE_STORAGE_KEY)
@@ -1018,6 +1092,41 @@ function Dashboard({
   const statsPresentPercent = statsTotal ? Math.round((statsPresent / statsTotal) * 100) : 0
   const statsAbsentPercent = statsTotal ? 100 - statsPresentPercent : 0
 
+  const activeCategoryColor: CategoryColorToken = statsCategory === 'all'
+    ? { main: '#168456', soft: '#ecfdf5', border: '#a7f3d0', text: '#065f46' }
+    : getCategoryColor(statsCategory, categories)
+
+  // Segmen multi-warna untuk diagram lingkaran saat "Semua Kategori" aktif
+  const donutRadius = 54
+  const donutCircumference = 2 * Math.PI * donutRadius
+  const donutSegments = useMemo(() => {
+    if (statsCategory !== 'all') {
+      const len = statsTotal ? (statsPresent / statsTotal) * donutCircumference : 0
+      return [{
+        key: statsCategory,
+        label: statsCategory,
+        color: activeCategoryColor.main,
+        length: len,
+        offset: 0
+      }]
+    }
+    if (!total) return []
+    let cumulative = 0
+    return categories.map(cat => {
+      const catPresent = guests.filter(g => g.category.trim() === cat && g.status === 'Hadir').length
+      const length = (catPresent / total) * donutCircumference
+      const segment = {
+        key: cat,
+        label: cat,
+        color: getCategoryColor(cat, categories).main,
+        length,
+        offset: cumulative
+      }
+      cumulative += length
+      return segment
+    }).filter(seg => seg.length > 0)
+  }, [statsCategory, statsTotal, statsPresent, donutCircumference, activeCategoryColor.main, total, categories, guests])
+
   const hourSlots = [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
   const hourlyCounts = useMemo(() => {
     const counts = new Array(hourSlots.length).fill(0) as number[]
@@ -1131,20 +1240,30 @@ function Dashboard({
           const categoryPresent = categoryGuests.filter(g => g.status === 'Hadir').length
           const categoryAbsent = categoryGuests.length - categoryPresent
           const categoryPercent = categoryGuests.length ? Math.round(categoryPresent / categoryGuests.length * 100) : 0
+          const color = getCategoryColor(category, categories)
           return <button
             type="button"
             className="category-summary-card category-summary-card--interactive"
+            style={{ ['--cat-accent' as string]: color.main, ['--cat-soft' as string]: color.soft, ['--cat-border' as string]: color.border }}
             key={category}
             onClick={() => {
               setCategoryModalStatus('all')
               setSelectedCategoryModal(category)
             }}
           >
-            <div className="category-summary-heading"><CategoryBadge category={category}/><span>{categoryPercent}% hadir</span></div>
+            <div className="category-summary-heading">
+              <CategoryBadge category={category} orderedCategories={categories}/>
+              <span className="category-percent-pill" style={{ background: color.soft, color: color.text, borderColor: color.border }}>
+                {categoryPercent}% hadir
+              </span>
+            </div>
             <div className="category-summary-total">{categoryGuests.length}<small> total tamu</small></div>
-            <div className="category-summary-stats"><span><i className="category-dot present-dot"/>Hadir <strong>{categoryPresent}</strong></span><span><i className="category-dot absent-dot"/>Belum hadir <strong>{categoryAbsent}</strong></span></div>
-            <div className="category-summary-progress"><i style={{width: `${categoryPercent}%`}}/></div>
-            <div className="category-card-cta">Lihat daftar tamu <ChevronRight size={14} /></div>
+            <div className="category-summary-stats">
+              <span><i className="category-dot" style={{ background: color.main }}/>Hadir <strong>{categoryPresent}</strong></span>
+              <span><i className="category-dot absent-dot"/>Belum hadir <strong>{categoryAbsent}</strong></span>
+            </div>
+            <div className="category-summary-progress"><i style={{ width: `${categoryPercent}%`, background: color.main }}/></div>
+            <div className="category-card-cta" style={{ color: color.text }}>Lihat daftar tamu <ChevronRight size={14} /></div>
           </button>
         })}
       </div> : <div className="empty-state">Belum ada data tamu untuk ditampilkan.</div>}
@@ -1172,26 +1291,74 @@ function Dashboard({
             </select>
           </label>
         </div>
+
+        {categories.length > 0 && (
+          <div className="stats-category-chips" role="tablist" aria-label="Pilih kategori statistik">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={statsCategory === 'all'}
+              className={`cat-chip ${statsCategory === 'all' ? 'is-selected' : ''}`}
+              style={{ ['--chip-color' as string]: '#168456', ['--chip-soft' as string]: '#ecfdf5', ['--chip-border' as string]: '#a7f3d0' }}
+              onClick={() => setStatsCategory('all')}
+            >
+              <i className="cat-chip-dot" style={{ background: '#168456' }} />
+              Semua
+            </button>
+            {categories.map(category => {
+              const c = getCategoryColor(category, categories)
+              const selected = statsCategory === category
+              return (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  key={category}
+                  className={`cat-chip ${selected ? 'is-selected' : ''}`}
+                  style={{ ['--chip-color' as string]: c.main, ['--chip-soft' as string]: c.soft, ['--chip-border' as string]: c.border }}
+                  onClick={() => setStatsCategory(category)}
+                >
+                  <i className="cat-chip-dot" style={{ background: c.main }} />
+                  {category}
+                </button>
+              )
+            })}
+          </div>
+        )}
+
         <div className="chart-summary">
           <strong>{statsPresent} <small>dari {statsTotal} tamu hadir</small></strong>
           <div className="chart-summary-badges">
-            <span className="chart-percent"><ArrowUpRight size={15}/>{statsPresentPercent}% hadir</span>
+            <span
+              className="chart-percent"
+              style={{ background: activeCategoryColor.soft, color: activeCategoryColor.text, borderColor: activeCategoryColor.border }}
+            >
+              <ArrowUpRight size={15}/>{statsPresentPercent}% hadir
+            </span>
             <span className="chart-absent-pill">{statsAbsentPercent}% belum hadir</span>
           </div>
         </div>
-        <div className="bar-chart">
+        <div className="bar-chart" key={statsCategory}>
           {hourlyCounts.map((count, i) => {
-            const height = count > 0 ? Math.max(14, Math.round((count / maxHourCount) * 100)) : 6
+            const height = count > 0 ? Math.max(16, Math.round((count / maxHourCount) * 100)) : 6
             return (
               <div className="bar-column" key={hourSlots[i]} title={`Pukul ${String(hourSlots[i]).padStart(2, '0')}:00 — ${count} check-in`}>
-                <div className={`bar ${count > 0 ? 'bar-current' : 'bar-empty'}`} style={{ height: `${height}%` }}/>
+                {count > 0 && <b className="bar-count-label" style={{ color: activeCategoryColor.text }}>{count}</b>}
+                <div
+                  className={`bar bar-animated ${count > 0 ? 'bar-current' : 'bar-empty'}`}
+                  style={{
+                    height: `${height}%`,
+                    background: count > 0 ? `linear-gradient(180deg, ${activeCategoryColor.main}, ${activeCategoryColor.main}cc)` : undefined,
+                    animationDelay: `${i * 35}ms`
+                  }}
+                />
                 <span>{String(hourSlots[i]).padStart(2, '0')}</span>
               </div>
             )
           })}
         </div>
         <div className="chart-legend">
-          <span><i/> Jumlah check-in per jam ({statsCategory === 'all' ? 'Semua Kategori' : statsCategory})</span>
+          <span><i style={{ background: activeCategoryColor.main }}/> Jumlah check-in per jam ({statsCategory === 'all' ? 'Semua Kategori' : statsCategory})</span>
           <span>Data langsung dari database</span>
         </div>
       </section>
@@ -1199,14 +1366,59 @@ function Dashboard({
         <div className="panel-heading">
           <div>
             <h3>Progres kehadiran</h3>
-            <p>{statsCategory === 'all' ? 'Persentase seluruh tamu' : `Kategori: ${statsCategory}`}</p>
+            <p>{statsCategory === 'all' ? 'Mengikuti seluruh kategori' : `Mengikuti kategori: ${statsCategory}`}</p>
           </div>
-          <span className="stats-active-badge">{statsCategory === 'all' ? 'Semua' : statsCategory}</span>
+          <span
+            className="stats-active-badge"
+            style={{ background: activeCategoryColor.soft, color: activeCategoryColor.text, borderColor: activeCategoryColor.border }}
+          >
+            <i className="cat-chip-dot" style={{ background: activeCategoryColor.main }} />
+            {statsCategory === 'all' ? 'Semua' : statsCategory}
+          </span>
         </div>
-        <div className="donut-wrap"><div className="donut" style={{ background: `conic-gradient(#168456 ${statsPresentPercent}%, #edf1f7 0)` }}><div><strong>{statsPresentPercent}%</strong><small>Hadir</small></div></div></div>
+        <div className="donut-wrap">
+          <div className="svg-donut-container">
+            <svg className="svg-donut" viewBox="0 0 140 140" role="img" aria-label={`Progres kehadiran ${statsPresentPercent}%`}>
+              <circle
+                className="svg-donut-track"
+                cx="70"
+                cy="70"
+                r={donutRadius}
+                fill="none"
+                strokeWidth="16"
+              />
+              {donutSegments.map(seg => (
+                <circle
+                  key={seg.key}
+                  className="svg-donut-segment"
+                  cx="70"
+                  cy="70"
+                  r={donutRadius}
+                  fill="none"
+                  stroke={seg.color}
+                  strokeWidth="16"
+                  strokeLinecap={donutSegments.length === 1 ? 'round' : 'butt'}
+                  strokeDasharray={`${seg.length} ${donutCircumference}`}
+                  strokeDashoffset={-seg.offset}
+                  transform="rotate(-90 70 70)"
+                />
+              ))}
+            </svg>
+            <div className="svg-donut-center">
+              <strong style={{ color: activeCategoryColor.text }}>{statsPresentPercent}%</strong>
+              <small>Hadir</small>
+            </div>
+          </div>
+        </div>
         <div className="progress-legend">
-          <div><span><i className="legend-green"/>Sudah hadir</span><strong>{statsPresent} ({statsPresentPercent}%)</strong></div>
-          <div><span><i className="legend-gray"/>Belum hadir</span><strong>{statsAbsent} ({statsAbsentPercent}%)</strong></div>
+          <div>
+            <span><i style={{ background: activeCategoryColor.main }}/>Sudah hadir</span>
+            <strong>{statsPresent} ({statsPresentPercent}%)</strong>
+          </div>
+          <div>
+            <span><i className="legend-gray"/>Belum hadir</span>
+            <strong>{statsAbsent} ({statsAbsentPercent}%)</strong>
+          </div>
         </div>
       </section>
     </div>
@@ -1601,11 +1813,16 @@ function GuestsPage({
       )}
 
       <section className="panel guest-list-panel">
-        <div className="panel-heading panel-heading--wrap">
-          <div>
-            <h3>Daftar seluruh tamu</h3>
+        <div className="panel-heading panel-heading--wrap guest-list-header">
+          <div className="guest-list-title-block">
+            <div className="guest-list-title-row">
+              <h3>Daftar seluruh tamu</h3>
+              <span className="guest-count-pill">
+                <Users size={12} /> {guests.length} / {totalGuestsCount} tamu
+              </span>
+            </div>
             <p>
-              Menampilkan {guests.length} dari {totalGuestsCount} tamu · acara aktif
+              Kelola undangan, status kehadiran, dan pemilihan tamu pada acara aktif
               {categoryFilter !== 'all' ? ` · Kategori: ${categoryFilter}` : ''}
               {statusFilter !== 'all' ? ` · Status: ${statusFilter}` : ''}
             </p>
@@ -1681,6 +1898,7 @@ function GuestsPage({
 
         <GuestTable
           guests={guests}
+          orderedCategories={categories}
           onCheckin={onCheckin}
           onInvite={onInvite}
           onDelete={onDelete}
@@ -1691,12 +1909,14 @@ function GuestsPage({
 }
 function GuestTable({
   guests,
+  orderedCategories,
   compact = false,
   onCheckin,
   onInvite,
   onDelete
 }: {
   guests: Guest[]
+  orderedCategories?: string[]
   compact?: boolean
   onCheckin?: (id: string) => void
   onInvite?: (guest: Guest) => void
@@ -1729,38 +1949,49 @@ function GuestTable({
   return (
     <div>
       {!compact && onDelete && (
-        <div className="table-selection-toolbar">
-          <label>
-            <input
-              type="checkbox"
-              checked={allSelected}
-              onChange={toggleAll}
-            />
-            Pilih semua
-          </label>
+        <div className={`table-selection-toolbar table-selection-card ${selectedIds.length > 0 ? 'has-selection' : ''}`}>
+          <div className="table-selection-left">
+            <label className="custom-checkbox-label">
+              <span className="custom-checkbox">
+                <input
+                  type="checkbox"
+                  checked={allSelected}
+                  onChange={toggleAll}
+                />
+                <span className="custom-checkbox-box" aria-hidden="true">
+                  <Check size={12} strokeWidth={3} />
+                </span>
+              </span>
+              <span className="custom-checkbox-text">Pilih semua</span>
+            </label>
 
-          <span>{selectedIds.length} tamu dipilih</span>
+            <span className={`selection-count-badge ${selectedIds.length > 0 ? 'is-active' : ''}`}>
+              {selectedIds.length} tamu dipilih
+            </span>
+          </div>
 
-          <button
-            type="button"
-            className="action-pill action-pill--danger"
-            disabled={selectedIds.length === 0}
-            onClick={() => {
-              onDelete(selectedIds)
-              setSelectedIds([])
-            }}
-          >
-            Hapus yang dipilih
-          </button>
+          <div className="table-selection-actions">
+            <button
+              type="button"
+              className="action-pill action-pill--danger"
+              disabled={selectedIds.length === 0}
+              onClick={() => {
+                onDelete(selectedIds)
+                setSelectedIds([])
+              }}
+            >
+              Hapus yang dipilih
+            </button>
 
-          <button
-            type="button"
-            className="action-pill action-pill--danger-outline"
-            disabled={guests.length === 0}
-            onClick={() => onDelete(guests.map(g => g.id))}
-          >
-            Hapus semua
-          </button>
+            <button
+              type="button"
+              className="action-pill action-pill--danger-outline"
+              disabled={guests.length === 0}
+              onClick={() => onDelete(guests.map(g => g.id))}
+            >
+              Hapus semua
+            </button>
+          </div>
         </div>
       )}
 
@@ -1779,15 +2010,24 @@ function GuestTable({
           </thead>
 
           <tbody>
-            {guests.map(g => (
-              <tr key={g.id}>
+            {guests.map(g => {
+              const isSelected = selectedIds.includes(g.id)
+              return (
+              <tr key={g.id} className={isSelected ? 'is-selected' : ''}>
                 {!compact && (
                   <td>
-                    <input
-                      type="checkbox"
-                      checked={selectedIds.includes(g.id)}
-                      onChange={() => toggleGuest(g.id)}
-                    />
+                    <label className="custom-checkbox-label custom-checkbox-label--solo" aria-label={`Pilih ${g.name}`}>
+                      <span className="custom-checkbox">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => toggleGuest(g.id)}
+                        />
+                        <span className="custom-checkbox-box" aria-hidden="true">
+                          <Check size={12} strokeWidth={3} />
+                        </span>
+                      </span>
+                    </label>
                   </td>
                 )}
 
@@ -1803,7 +2043,7 @@ function GuestTable({
                   </div>
                 </td>
 
-                <td><CategoryBadge category={g.category} /></td>
+                <td><CategoryBadge category={g.category} orderedCategories={orderedCategories} /></td>
 
                 {!compact && (
                   <td><span className="source-label">{g.source}</span></td>
@@ -1854,7 +2094,8 @@ function GuestTable({
                   </td>
                 )}
               </tr>
-            ))}
+              )
+            })}
           </tbody>
         </table>
 
@@ -1868,16 +2109,22 @@ function GuestTable({
   )
 }
 
-function CategoryBadge({ category }: { category: GuestCategory }) {
-  const style =
-    category === 'VVIP' ? 'vvip' :
-    category === 'VIP' ? 'vip' :
-    category === 'Lainnya' ? 'other' :
-    'regular'
-
+function CategoryBadge({ category, orderedCategories }: { category: GuestCategory; orderedCategories?: string[] }) {
+  const color = getCategoryColor(category, orderedCategories)
   return (
-    <span className={`category-badge ${style}`}>
-      {(category === 'VVIP' || category === 'VIP') && <Crown size={11}/>}
+    <span
+      className="category-badge category-badge--colored"
+      style={{
+        background: color.soft,
+        color: color.text,
+        borderColor: color.border
+      }}
+    >
+      {(category === 'VVIP' || category === 'VIP') ? (
+        <Crown size={11} />
+      ) : (
+        <i className="category-badge-dot" style={{ background: color.main }} />
+      )}
       {category}
     </span>
   )

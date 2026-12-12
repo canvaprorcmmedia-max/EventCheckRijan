@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Bell, Menu, ChevronDown, Search, X, Check, QrCode,
-  UserCheck, Settings, LogOut, ShieldCheck, Mail, CalendarDays, ArrowUpRight
+  UserCheck, Settings, LogOut, ShieldCheck, Mail, CalendarDays, ArrowUpRight,
+  Camera, Trash2
 } from 'lucide-react'
 import type { Page } from './Sidebar'
 import type { Guest } from '../types'
@@ -38,10 +39,12 @@ const titles: Record<Page, { title: string; subtitle: string }> = {
 }
 
 export type AdminAccountInfo = {
+  id: string
   fullName: string
   email: string
   role: string
   isActive: boolean
+  avatarUrl?: string | null
 }
 
 interface TopbarProps {
@@ -55,6 +58,8 @@ interface TopbarProps {
   onQuickSearchGuests: (query: string) => void
   onCheckin: (id: string) => void
   onInvite: (guest: Guest) => void
+  onUploadAvatar: (file: File) => Promise<void>
+  onRemoveAvatar: () => Promise<void>
   onLogout: () => void
 }
 
@@ -75,15 +80,54 @@ export default function Topbar({
   onQuickSearchGuests,
   onCheckin,
   onInvite,
+  onUploadAvatar,
+  onRemoveAvatar,
   onLogout
 }: TopbarProps) {
   const [searchOpen, setSearchOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [openMenu, setOpenMenu] = useState<'notifications' | 'profile' | null>(null)
   const [lastSeenCount, setLastSeenCount] = useState(0)
+  const [bellAnimating, setBellAnimating] = useState(false)
+  const [avatarBusy, setAvatarBusy] = useState(false)
+  const [avatarError, setAvatarError] = useState('')
+  const [avatarLoadError, setAvatarLoadError] = useState(false)
 
   const actionsRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
+  const avatarInputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    setAvatarLoadError(false)
+  }, [adminProfile?.avatarUrl])
+
+  const hasAvatar = Boolean(adminProfile?.avatarUrl && !avatarLoadError)
+
+  async function handleAvatarChange(file: File | undefined) {
+    if (!file) return
+    setAvatarBusy(true)
+    setAvatarError('')
+    try {
+      await onUploadAvatar(file)
+    } catch (err) {
+      setAvatarError(err instanceof Error ? err.message : 'Gagal mengunggah foto profil.')
+    } finally {
+      setAvatarBusy(false)
+      if (avatarInputRef.current) avatarInputRef.current.value = ''
+    }
+  }
+
+  async function handleAvatarDelete() {
+    setAvatarBusy(true)
+    setAvatarError('')
+    try {
+      await onRemoveAvatar()
+    } catch (err) {
+      setAvatarError(err instanceof Error ? err.message : 'Gagal menghapus foto profil.')
+    } finally {
+      setAvatarBusy(false)
+    }
+  }
 
   const presentCount = useMemo(() => guests.filter(g => g.status === 'Hadir').length, [guests])
   const unreadCount = Math.max(0, presentCount - lastSeenCount)
@@ -169,11 +213,14 @@ export default function Topbar({
           <div className="topbar-popover-anchor">
             <button
               type="button"
-              className={`notification-button ${openMenu === 'notifications' ? 'is-active' : ''}`}
+              className={`notification-button ${openMenu === 'notifications' ? 'is-active' : ''} ${bellAnimating ? 'bell-ringing' : ''}`}
               aria-label="Notifikasi"
               aria-expanded={openMenu === 'notifications'}
               onClick={() => {
                 setSearchOpen(false)
+                setBellAnimating(false)
+                window.requestAnimationFrame(() => setBellAnimating(true))
+                window.setTimeout(() => setBellAnimating(false), 620)
                 setOpenMenu(prev => prev === 'notifications' ? null : 'notifications')
               }}
             >
@@ -256,10 +303,21 @@ export default function Topbar({
               aria-expanded={openMenu === 'profile'}
               onClick={() => {
                 setSearchOpen(false)
+                setAvatarError('')
                 setOpenMenu(prev => prev === 'profile' ? null : 'profile')
               }}
             >
-              <div className="profile-avatar">{getInitials(displayName)}</div>
+              <div className={`profile-avatar ${hasAvatar ? 'profile-avatar--photo' : ''}`}>
+                {hasAvatar ? (
+                  <img
+                    src={adminProfile?.avatarUrl || ''}
+                    alt={`Foto profil ${displayName}`}
+                    onError={() => setAvatarLoadError(true)}
+                  />
+                ) : (
+                  getInitials(displayName)
+                )}
+              </div>
               <div className="profile-copy">
                 <strong>{displayName}</strong>
                 <small>{displayRole}</small>
@@ -270,7 +328,29 @@ export default function Topbar({
             {openMenu === 'profile' && (
               <div className="topbar-popover profile-popover" role="dialog" aria-label="Detail akun admin">
                 <div className="profile-popover-header">
-                  <div className="profile-avatar profile-avatar--lg">{getInitials(displayName)}</div>
+                  <div className="profile-avatar-editable">
+                    <div className={`profile-avatar profile-avatar--lg ${hasAvatar ? 'profile-avatar--photo' : ''}`}>
+                      {hasAvatar ? (
+                        <img
+                          src={adminProfile?.avatarUrl || ''}
+                          alt={`Foto profil ${displayName}`}
+                          onError={() => setAvatarLoadError(true)}
+                        />
+                      ) : (
+                        getInitials(displayName)
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      className="profile-avatar-camera-btn"
+                      onClick={() => avatarInputRef.current?.click()}
+                      disabled={avatarBusy}
+                      aria-label="Ganti foto profil"
+                      title="Ganti foto profil"
+                    >
+                      <Camera size={12} />
+                    </button>
+                  </div>
                   <div className="profile-popover-identity">
                     <strong>{displayName}</strong>
                     <span className="profile-role-badge">
@@ -278,6 +358,40 @@ export default function Topbar({
                     </span>
                   </div>
                 </div>
+
+                <input
+                  ref={avatarInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="sr-only"
+                  onChange={event => void handleAvatarChange(event.target.files?.[0])}
+                />
+
+                <div className="profile-photo-controls">
+                  <button
+                    type="button"
+                    className="action-pill action-pill--soft"
+                    disabled={avatarBusy}
+                    onClick={() => avatarInputRef.current?.click()}
+                  >
+                    <Camera size={13} />
+                    {avatarBusy ? 'Menyimpan...' : hasAvatar ? 'Ganti foto profil' : 'Tambah foto profil'}
+                  </button>
+                  {hasAvatar && (
+                    <button
+                      type="button"
+                      className="action-pill action-pill--danger-outline"
+                      disabled={avatarBusy}
+                      onClick={() => void handleAvatarDelete()}
+                      aria-label="Hapus foto profil"
+                    >
+                      <Trash2 size={13} /> Hapus
+                    </button>
+                  )}
+                </div>
+                {avatarError && (
+                  <div className="profile-photo-error" role="alert">{avatarError}</div>
+                )}
 
                 <div className="profile-info-list">
                   <div className="profile-info-row">
