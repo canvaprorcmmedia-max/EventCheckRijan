@@ -1,5 +1,5 @@
 
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import StaffDashboard from './StaffDashboard'
 import {
@@ -30,6 +30,7 @@ export default function AuthGate({ children }: { children: ReactNode }) {
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const loadedUserIdRef = useRef<string | null>(null)
 
   // Halaman undangan publik tidak memerlukan login.
   const isPublicInvitation = window.location.pathname.startsWith('/undangan/')
@@ -46,8 +47,23 @@ export default function AuthGate({ children }: { children: ReactNode }) {
     })
 
     const { data: listener } = supabase.auth.onAuthStateChange(
-      (_event, newSession) => {
-        setSession(newSession)
+      (event, newSession) => {
+        if (event === 'SIGNED_OUT') {
+          loadedUserIdRef.current = null
+          setSession(null)
+          setProfile(null)
+          return
+        }
+        setSession(prev => {
+          if (
+            prev?.user?.id &&
+            newSession?.user?.id &&
+            prev.user.id === newSession.user.id
+          ) {
+            return prev
+          }
+          return newSession
+        })
       }
     )
 
@@ -57,14 +73,20 @@ export default function AuthGate({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  const sessionUserId = session?.user?.id ?? null
+
   useEffect(() => {
     let active = true
 
     async function loadProfile() {
-      setProfile(null)
-
-      if (!session) {
+      if (!sessionUserId) {
+        loadedUserIdRef.current = null
+        setProfile(null)
         setProfileLoading(false)
+        return
+      }
+
+      if (loadedUserIdRef.current === sessionUserId) {
         return
       }
 
@@ -73,7 +95,7 @@ export default function AuthGate({ children }: { children: ReactNode }) {
       const { data, error } = await supabase
         .from('profiles')
         .select('full_name, role, is_active')
-        .eq('id', session.user.id)
+        .eq('id', sessionUserId)
         .single()
 
       if (!active) return
@@ -83,6 +105,7 @@ export default function AuthGate({ children }: { children: ReactNode }) {
         setProfile(null)
       } else if (data.is_active !== true) {
         setError('Akun Anda telah dinonaktifkan oleh Admin. Hubungi Admin untuk bantuan.')
+        loadedUserIdRef.current = null
         setProfile(null)
         setProfileLoading(false)
         await supabase.auth.signOut({ scope: 'global' })
@@ -96,12 +119,14 @@ export default function AuthGate({ children }: { children: ReactNode }) {
             }. Silakan pilih jenis login yang sesuai.`
           )
 
+          loadedUserIdRef.current = null
           setProfile(null)
           setProfileLoading(false)
           void supabase.auth.signOut()
           return
         }
 
+        loadedUserIdRef.current = sessionUserId
         setProfile(data as UserProfile)
         setError('')
       } else {
@@ -117,7 +142,7 @@ export default function AuthGate({ children }: { children: ReactNode }) {
     return () => {
       active = false
     }
-  }, [session, selectedRole])
+  }, [sessionUserId, selectedRole])
 
   async function handleLogin(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()

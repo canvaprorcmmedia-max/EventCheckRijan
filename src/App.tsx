@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Html5Qrcode } from 'html5-qrcode'
 import { supabase } from './lib/supabase'
 import {
   getGuestsByEvent,
@@ -12,12 +13,13 @@ import GuestImportModal from './components/GuestImportModal'
 import { QRCodeSVG } from 'qrcode.react'
 import {
   Users, UserCheck, UserRoundX, Crown, ArrowUpRight, Download, Plus,
-  Search, Filter, MoreHorizontal, CheckCircle2, ScanLine,
+  Search, Filter, CheckCircle2, ScanLine,
   Upload, CalendarDays, MapPin, ChevronRight, X,
-  QrCode, UserPlus, Check, Info, ChartNoAxesCombined
+  QrCode, UserPlus, Check, Info, ChartNoAxesCombined,
+  Camera, AlertCircle, RotateCcw
 } from 'lucide-react'
 import Sidebar, { type Page } from './components/Sidebar'
-import Topbar from './components/Topbar'
+import Topbar, { type AdminAccountInfo } from './components/Topbar'
 import StatCard from './components/StatCard'
 import type { Guest, GuestCategory } from './types'
 import ExcelJS from 'exceljs'
@@ -225,12 +227,44 @@ useEffect(() => {
 }, [activeEvent?.id])
 
   const [search, setSearch] = useState('')
+  const [statusFilter, setStatusFilter] = useState<'all' | 'Hadir' | 'Belum hadir'>('all')
+  const [categoryFilter, setCategoryFilter] = useState<string>('all')
+  const [adminProfile, setAdminProfile] = useState<AdminAccountInfo | null>(null)
   const [showAdd, setShowAdd] = useState(false)
   const [showImport, setShowImport] = useState(false)
   const [newName, setNewName] = useState('')
   const [newCategory, setNewCategory] = useState<GuestCategory>('Reguler')
   const [notice, setNotice] = useState('')
   const [inviteGuest, setInviteGuest] = useState<Guest | null>(null)
+
+  useEffect(() => {
+    let active = true
+    async function loadAdminAccount() {
+      const { data: userData } = await supabase.auth.getUser()
+      const user = userData.user
+      if (!active || !user) return
+      const { data: profileData } = await supabase
+        .from('profiles')
+        .select('full_name, role, is_active')
+        .eq('id', user.id)
+        .single()
+      if (!active) return
+      setAdminProfile({
+        fullName: profileData?.full_name || user.email?.split('@')[0] || 'Admin Rijan',
+        email: user.email || '-',
+        role: profileData?.role || 'admin',
+        isActive: profileData?.is_active !== false
+      })
+    }
+    void loadAdminAccount()
+    return () => { active = false }
+  }, [])
+
+  // Reset filter saat berpindah event aktif agar daftar tamu tidak tampak kosong.
+  useEffect(() => {
+    setStatusFilter('all')
+    setCategoryFilter('all')
+  }, [activeEvent?.id])
 
   // Simpan data demo di browser agar link undangan tetap bisa diuji setelah refresh.
   
@@ -243,8 +277,32 @@ useEffect(() => {
     : null
 
   const present = guests.filter(g => g.status === 'Hadir').length
-  const recent = guests.filter(g => g.status === 'Hadir').slice().reverse().slice(0, 5)
-  const filtered = useMemo(() => guests.filter(g => `${g.name} ${g.invitationCode} ${g.institution}`.toLowerCase().includes(search.toLowerCase())), [guests, search])
+  const recent = useMemo(() => {
+    return guests
+      .filter(g => g.status === 'Hadir')
+      .slice()
+      .sort((a, b) => {
+        const timeA = a.checkedInAt ? new Date(a.checkedInAt).getTime() : 0
+        const timeB = b.checkedInAt ? new Date(b.checkedInAt).getTime() : 0
+        return timeB - timeA
+      })
+      .slice(0, 6)
+  }, [guests])
+
+  const allCategories = useMemo(
+    () => Array.from(new Set(guests.map(g => g.category.trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'id')),
+    [guests]
+  )
+
+  const filtered = useMemo(() => {
+    const query = search.trim().toLowerCase()
+    return guests.filter(g => {
+      if (statusFilter !== 'all' && g.status !== statusFilter) return false
+      if (categoryFilter !== 'all' && g.category.trim() !== categoryFilter) return false
+      if (!query) return true
+      return `${g.name} ${g.invitationCode} ${g.institution} ${g.category}`.toLowerCase().includes(query)
+    })
+  }, [guests, search, statusFilter, categoryFilter])
 
   async function checkIn(id: string) {
   const target = guests.find(g => g.id === id)
@@ -624,6 +682,14 @@ const pageContent = () => {
       present={present}
       recent={recent}
       onNavigate={setPage}
+      onOpenCategoryInGuests={(category) => {
+        setSearch('')
+        setStatusFilter('all')
+        setCategoryFilter(category)
+        setPage('guests')
+      }}
+      onCheckin={checkIn}
+      onInvite={setInviteGuest}
       activeEvent={activeEvent}
       brandingAssets={brandingAssets}
       eventLoading={eventLoading}
@@ -633,37 +699,44 @@ const pageContent = () => {
   if (page === 'checkin') {
     return (
       <Checkin
-  guests={guests}
-  search={search}
-  setSearch={setSearch}
-  onCheckin={checkIn}
-  onAdd={() => setShowAdd(true)}
-/>
+        guests={guests}
+        search={search}
+        setSearch={setSearch}
+        onCheckin={checkIn}
+        onAdd={() => setShowAdd(true)}
+      />
     )
   }
 
   if (page === 'guests') {
-  return (
-    <GuestsPage
-      guests={filtered}
-      search={search}
-      setSearch={setSearch}
-      onCheckin={checkIn}
-      onDelete={handleDeleteGuests}
-      onAdd={() => setShowAdd(true)}
-      onInvite={setInviteGuest}
-      onImport={() => setShowImport(true)}
-      showImport={showImport}
-      eventId={activeEvent?.id || ''}
-      onCloseImport={() => setShowImport(false)}
-      onImported={async () => {
-        if (!activeEvent?.id) return
-        const updatedGuests = await getGuestsByEvent(activeEvent.id)
-        setGuests(updatedGuests)
-      }}
-    />
-  )
-}
+    return (
+      <GuestsPage
+        guests={filtered}
+        totalGuestsCount={guests.length}
+        categories={allCategories}
+        search={search}
+        setSearch={setSearch}
+        statusFilter={statusFilter}
+        setStatusFilter={setStatusFilter}
+        categoryFilter={categoryFilter}
+        setCategoryFilter={setCategoryFilter}
+        onCheckin={checkIn}
+        onDelete={handleDeleteGuests}
+        onAdd={() => setShowAdd(true)}
+        onInvite={setInviteGuest}
+        onImport={() => setShowImport(true)}
+        onExport={() => setPage('reports')}
+        showImport={showImport}
+        eventId={activeEvent?.id || ''}
+        onCloseImport={() => setShowImport(false)}
+        onImported={async () => {
+          if (!activeEvent?.id) return
+          const updatedGuests = await getGuestsByEvent(activeEvent.id)
+          setGuests(updatedGuests)
+        }}
+      />
+    )
+  }
 
   if (page === 'reports') {
   return (
@@ -734,7 +807,31 @@ const pageContent = () => {
 }}
 />
     <main className="main-area">
-      <Topbar page={page} onMenuClick={() => setMobileOpen(true)} />
+      <Topbar
+        page={page}
+        onMenuClick={() => setMobileOpen(true)}
+        guests={guests}
+        recent={recent}
+        activeEventName={activeEvent?.name}
+        adminProfile={adminProfile}
+        onNavigate={setPage}
+        onQuickSearchGuests={(query) => {
+          setStatusFilter('all')
+          setCategoryFilter('all')
+          setSearch(query)
+          setPage('guests')
+        }}
+        onCheckin={checkIn}
+        onInvite={setInviteGuest}
+        onLogout={() => {
+          try {
+            window.localStorage.removeItem(PAGE_STORAGE_KEY)
+          } catch (error) {
+            console.warn('Gagal menghapus halaman tersimpan:', error)
+          }
+          void supabase.auth.signOut()
+        }}
+      />
       <div className="content-area">{pageContent()}</div>
       <footer className="footer"><span>© 2026 EventCheckRijan</span><span>Event Guest Management System <b>•</b> Versi 0.1.0</span></footer>
     </main>
@@ -866,6 +963,9 @@ function Dashboard({
   present,
   recent,
   onNavigate,
+  onOpenCategoryInGuests,
+  onCheckin,
+  onInvite,
   activeEvent,
   brandingAssets,
   eventLoading
@@ -874,22 +974,83 @@ function Dashboard({
   present: number
   recent: Guest[]
   onNavigate: (p: Page) => void
+  onOpenCategoryInGuests: (category: string) => void
+  onCheckin: (id: string) => void
+  onInvite: (guest: Guest) => void
   activeEvent: ActiveEvent | null
   brandingAssets: BrandingAsset[]
   eventLoading: boolean
 }) {
   const total = guests.length
   const percent = total ? Math.round(present / total * 100) : 0
-  const bars = [18, 28, 24, 42, 35, 57, 48, 68, 52, 78, 63, 91]
   const primaryLogo = brandingAssets[0]
   const extraLogos = brandingAssets.slice(1, 5)
   const [primaryLogoError, setPrimaryLogoError] = useState(false)
+  const [statsCategory, setStatsCategory] = useState<string>('all')
+  const [selectedCategoryModal, setSelectedCategoryModal] = useState<string | null>(null)
+  const [categoryModalStatus, setCategoryModalStatus] = useState<'all' | 'Hadir' | 'Belum hadir'>('all')
+
+  const categories = useMemo(
+    () => Array.from(new Set(guests.map(g => g.category.trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'id')),
+    [guests]
+  )
 
   useEffect(() => {
     setPrimaryLogoError(false)
   }, [primaryLogo?.url])
 
+  useEffect(() => {
+    if (statsCategory !== 'all' && !categories.includes(statsCategory)) {
+      setStatsCategory('all')
+    }
+  }, [categories, statsCategory])
+
   const showPrimaryLogo = Boolean(primaryLogo?.url && !primaryLogoError)
+
+  const statsGuests = useMemo(() => {
+    if (statsCategory === 'all') return guests
+    return guests.filter(g => g.category.trim() === statsCategory)
+  }, [guests, statsCategory])
+
+  const statsTotal = statsGuests.length
+  const statsPresent = statsGuests.filter(g => g.status === 'Hadir').length
+  const statsAbsent = statsTotal - statsPresent
+  const statsPresentPercent = statsTotal ? Math.round((statsPresent / statsTotal) * 100) : 0
+  const statsAbsentPercent = statsTotal ? 100 - statsPresentPercent : 0
+
+  const hourSlots = [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+  const hourlyCounts = useMemo(() => {
+    const counts = new Array(hourSlots.length).fill(0) as number[]
+    for (const guest of statsGuests) {
+      if (guest.status !== 'Hadir' || !guest.checkedInAt) continue
+      const parsed = new Date(guest.checkedInAt)
+      if (Number.isNaN(parsed.getTime())) continue
+      const hour = parsed.getHours()
+      const idx = hour < 7 ? 0 : hour > 18 ? hourSlots.length - 1 : hour - 7
+      counts[idx] += 1
+    }
+    return counts
+  }, [statsGuests])
+  const maxHourCount = Math.max(...hourlyCounts, 1)
+
+  const modalCategoryGuests = useMemo(() => {
+    if (!selectedCategoryModal) return []
+    return guests.filter(g => {
+      if (g.category.trim() !== selectedCategoryModal) return false
+      if (categoryModalStatus !== 'all' && g.status !== categoryModalStatus) return false
+      return true
+    })
+  }, [guests, selectedCategoryModal, categoryModalStatus])
+
+  const modalCategoryTotal = useMemo(() => {
+    if (!selectedCategoryModal) return 0
+    return guests.filter(g => g.category.trim() === selectedCategoryModal).length
+  }, [guests, selectedCategoryModal])
+
+  const modalCategoryPresent = useMemo(() => {
+    if (!selectedCategoryModal) return 0
+    return guests.filter(g => g.category.trim() === selectedCategoryModal && g.status === 'Hadir').length
+  }, [guests, selectedCategoryModal])
 
   return <>
     <div className="event-banner">
@@ -955,63 +1116,394 @@ function Dashboard({
     Detail event <ChevronRight size={16} />
   </button>
 </div>
-    <div className="section-title-row"><div><h2>Ringkasan kehadiran</h2><p>Berikut kondisi kehadiran tamu pada event aktif.</p></div><span className="live-indicator"><i/> Data demo</span></div>
+    <div className="section-title-row"><div><h2>Ringkasan kehadiran</h2><p>Berikut kondisi kehadiran tamu pada event aktif.</p></div><span className="live-indicator"><i/> Data langsung</span></div>
     <div className="stats-grid">
       <StatCard label="Total Tamu" value={String(total)} note="Seluruh data tamu" icon={Users} tone="blue"/>
       <StatCard label="Sudah Hadir" value={String(present)} note={`${percent}% dari total tamu`} icon={UserCheck} tone="green"/>
-      <StatCard label="Belum Hadir" value={String(total - present)} note="Menunggu check-in" icon={UserRoundX} tone="amber"/>
-      <StatCard label="Jumlah Kategori" value={String(new Set(guests.map(g => g.category.trim()).filter(Boolean)).size)} note="Kategori dari data tamu" icon={Crown} tone="violet"/>
+      <StatCard label="Belum Hadir" value={String(total - present)} note={`${total ? 100 - percent : 0}% menunggu check-in`} icon={UserRoundX} tone="amber"/>
+      <StatCard label="Jumlah Kategori" value={String(categories.length)} note="Kategori dari data tamu" icon={Crown} tone="violet"/>
     </div>
     <section className="panel dashboard-category-panel">
-      <div className="panel-heading"><div><h3>Ringkasan per kategori</h3><p>Jumlah tamu, sudah hadir, dan belum hadir untuk setiap kategori dari Excel.</p></div></div>
+      <div className="panel-heading"><div><h3>Ringkasan per kategori</h3><p>Klik salah satu kategori untuk melihat daftar tamu dan status kehadirannya.</p></div></div>
       {guests.length ? <div className="category-summary-grid">
-        {Array.from(new Set(guests.map(g => g.category.trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'id')).map(category => {
+        {categories.map(category => {
           const categoryGuests = guests.filter(g => g.category.trim() === category)
           const categoryPresent = categoryGuests.filter(g => g.status === 'Hadir').length
           const categoryAbsent = categoryGuests.length - categoryPresent
           const categoryPercent = categoryGuests.length ? Math.round(categoryPresent / categoryGuests.length * 100) : 0
-          return <article className="category-summary-card" key={category}>
+          return <button
+            type="button"
+            className="category-summary-card category-summary-card--interactive"
+            key={category}
+            onClick={() => {
+              setCategoryModalStatus('all')
+              setSelectedCategoryModal(category)
+            }}
+          >
             <div className="category-summary-heading"><CategoryBadge category={category}/><span>{categoryPercent}% hadir</span></div>
             <div className="category-summary-total">{categoryGuests.length}<small> total tamu</small></div>
             <div className="category-summary-stats"><span><i className="category-dot present-dot"/>Hadir <strong>{categoryPresent}</strong></span><span><i className="category-dot absent-dot"/>Belum hadir <strong>{categoryAbsent}</strong></span></div>
             <div className="category-summary-progress"><i style={{width: `${categoryPercent}%`}}/></div>
-          </article>
+            <div className="category-card-cta">Lihat daftar tamu <ChevronRight size={14} /></div>
+          </button>
         })}
       </div> : <div className="empty-state">Belum ada data tamu untuk ditampilkan.</div>}
     </section>
     <div className="dashboard-grid">
       <section className="panel attendance-panel">
-        <div className="panel-heading"><div><h3>Statistik kehadiran</h3><p>Perkembangan check-in hari ini</p></div><button className="select-chip">Hari ini <ChevronRight size={14}/></button></div>
-        <div className="chart-summary"><strong>{present} <small>tamu hadir</small></strong><span className="chart-percent"><ArrowUpRight size={15}/>{percent}%</span></div>
-        <div className="bar-chart">{bars.map((height, i) => <div className="bar-column" key={i}><div className={`bar ${i === 11 ? 'bar-current' : ''}`} style={{ height: `${height}%` }}/><span>{['07','08','09','10','11','12','13','14','15','16','17','18'][i]}</span></div>)}</div>
-        <div className="chart-legend"><span><i/> Jumlah check-in</span><span>Ilustrasi visual — data demo</span></div>
+        <div className="panel-heading panel-heading--wrap">
+          <div>
+            <h3>Statistik kehadiran</h3>
+            <p>{statsCategory === 'all' ? 'Distribusi check-in seluruh kategori' : `Distribusi check-in kategori ${statsCategory}`}</p>
+          </div>
+          <label className="stats-category-picker">
+            <span className="sr-only">Pilih kategori statistik</span>
+            <select
+              className="stats-category-select"
+              value={statsCategory}
+              onChange={event => setStatsCategory(event.target.value)}
+            >
+              <option value="all">Semua Kategori ({guests.length})</option>
+              {categories.map(category => (
+                <option key={category} value={category}>
+                  {category} ({guests.filter(g => g.category.trim() === category).length})
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <div className="chart-summary">
+          <strong>{statsPresent} <small>dari {statsTotal} tamu hadir</small></strong>
+          <div className="chart-summary-badges">
+            <span className="chart-percent"><ArrowUpRight size={15}/>{statsPresentPercent}% hadir</span>
+            <span className="chart-absent-pill">{statsAbsentPercent}% belum hadir</span>
+          </div>
+        </div>
+        <div className="bar-chart">
+          {hourlyCounts.map((count, i) => {
+            const height = count > 0 ? Math.max(14, Math.round((count / maxHourCount) * 100)) : 6
+            return (
+              <div className="bar-column" key={hourSlots[i]} title={`Pukul ${String(hourSlots[i]).padStart(2, '0')}:00 — ${count} check-in`}>
+                <div className={`bar ${count > 0 ? 'bar-current' : 'bar-empty'}`} style={{ height: `${height}%` }}/>
+                <span>{String(hourSlots[i]).padStart(2, '0')}</span>
+              </div>
+            )
+          })}
+        </div>
+        <div className="chart-legend">
+          <span><i/> Jumlah check-in per jam ({statsCategory === 'all' ? 'Semua Kategori' : statsCategory})</span>
+          <span>Data langsung dari database</span>
+        </div>
       </section>
       <section className="panel progress-panel">
-        <div className="panel-heading"><div><h3>Progres kehadiran</h3><p>Persentase tamu yang hadir</p></div><MoreHorizontal size={20}/></div>
-        <div className="donut-wrap"><div className="donut" style={{ background: `conic-gradient(#2563eb ${percent}%, #edf1f7 0)` }}><div><strong>{percent}%</strong><small>Hadir</small></div></div></div>
-        <div className="progress-legend"><div><span><i className="legend-blue"/>Sudah hadir</span><strong>{present}</strong></div><div><span><i className="legend-gray"/>Belum hadir</span><strong>{total - present}</strong></div></div>
+        <div className="panel-heading">
+          <div>
+            <h3>Progres kehadiran</h3>
+            <p>{statsCategory === 'all' ? 'Persentase seluruh tamu' : `Kategori: ${statsCategory}`}</p>
+          </div>
+          <span className="stats-active-badge">{statsCategory === 'all' ? 'Semua' : statsCategory}</span>
+        </div>
+        <div className="donut-wrap"><div className="donut" style={{ background: `conic-gradient(#168456 ${statsPresentPercent}%, #edf1f7 0)` }}><div><strong>{statsPresentPercent}%</strong><small>Hadir</small></div></div></div>
+        <div className="progress-legend">
+          <div><span><i className="legend-green"/>Sudah hadir</span><strong>{statsPresent} ({statsPresentPercent}%)</strong></div>
+          <div><span><i className="legend-gray"/>Belum hadir</span><strong>{statsAbsent} ({statsAbsentPercent}%)</strong></div>
+        </div>
       </section>
     </div>
     <section className="panel recent-panel">
-      <div className="panel-heading"><div><h3>Aktivitas check-in terbaru</h3><p>Daftar tamu yang terakhir melakukan check-in.</p></div><button className="text-button" onClick={() => onNavigate('guests')}>Lihat semua <ArrowUpRight size={15}/></button></div>
+      <div className="panel-heading"><div><h3>Aktivitas check-in terbaru</h3><p>Daftar tamu yang terakhir melakukan check-in.</p></div><button type="button" className="action-pill action-pill--info" onClick={() => onNavigate('guests')}>Lihat semua <ArrowUpRight size={15}/></button></div>
       <GuestTable guests={recent} compact/>
     </section>
+
+    {selectedCategoryModal && (
+      <div className="modal-backdrop" onClick={() => setSelectedCategoryModal(null)}>
+        <div className="modal category-guests-modal" onClick={event => event.stopPropagation()}>
+          <div className="modal-head">
+            <div>
+              <h2>Tamu Kategori {selectedCategoryModal}</h2>
+              <p>
+                {modalCategoryPresent} sudah hadir · {modalCategoryTotal - modalCategoryPresent} belum hadir · Total {modalCategoryTotal} tamu ({modalCategoryTotal ? Math.round((modalCategoryPresent / modalCategoryTotal) * 100) : 0}% hadir)
+              </p>
+            </div>
+            <button
+              type="button"
+              className="icon-button"
+              onClick={() => setSelectedCategoryModal(null)}
+              aria-label="Tutup daftar kategori"
+            >
+              <X size={19} />
+            </button>
+          </div>
+
+          <div className="category-modal-filters">
+            <button
+              type="button"
+              className={`action-pill ${categoryModalStatus === 'all' ? 'action-pill--primary' : 'action-pill--soft'}`}
+              onClick={() => setCategoryModalStatus('all')}
+            >
+              Semua ({modalCategoryTotal})
+            </button>
+            <button
+              type="button"
+              className={`action-pill ${categoryModalStatus === 'Hadir' ? 'action-pill--primary' : 'action-pill--soft'}`}
+              onClick={() => setCategoryModalStatus('Hadir')}
+            >
+              Sudah Hadir ({modalCategoryPresent})
+            </button>
+            <button
+              type="button"
+              className={`action-pill ${categoryModalStatus === 'Belum hadir' ? 'action-pill--warning' : 'action-pill--soft'}`}
+              onClick={() => setCategoryModalStatus('Belum hadir')}
+            >
+              Belum Hadir ({modalCategoryTotal - modalCategoryPresent})
+            </button>
+          </div>
+
+          <div className="category-modal-list">
+            {modalCategoryGuests.length === 0 ? (
+              <div className="notif-empty">Tidak ada tamu pada status ini.</div>
+            ) : (
+              modalCategoryGuests.map(guest => (
+                <div className="category-modal-row" key={guest.id}>
+                  <div className="category-modal-person">
+                    <strong>{guest.name}</strong>
+                    <span>
+                      {guest.invitationCode}
+                      {guest.institution ? ` · ${guest.institution}` : ''}
+                    </span>
+                  </div>
+                  <div className="category-modal-actions">
+                    <StatusBadge status={guest.status} />
+                    <button
+                      type="button"
+                      className="action-pill action-pill--info"
+                      onClick={() => {
+                        setSelectedCategoryModal(null)
+                        onInvite(guest)
+                      }}
+                    >
+                      <QrCode size={13} /> QR
+                    </button>
+                    {guest.status === 'Belum hadir' && (
+                      <button
+                        type="button"
+                        className="action-pill action-pill--primary"
+                        onClick={() => onCheckin(guest.id)}
+                      >
+                        Check-in
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="modal-actions">
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => setSelectedCategoryModal(null)}
+            >
+              Tutup
+            </button>
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={() => {
+                const targetCategory = selectedCategoryModal
+                setSelectedCategoryModal(null)
+                onOpenCategoryInGuests(targetCategory)
+              }}
+            >
+              Buka di Data Tamu <ArrowUpRight size={15} />
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
   </>
 }
 
-function Checkin({ guests, search, setSearch, onCheckin, onAdd }: { guests: Guest[]; search: string; setSearch: (s: string) => void; onCheckin: (id: string) => void; onAdd: () => void }) {
-  const results = guests.filter(g => g.name.toLowerCase().includes(search.toLowerCase()) || g.invitationCode.toLowerCase().includes(search.toLowerCase())).slice(0, 6)
+function extractCodeFromQr(rawText: string) {
+  const trimmed = rawText.trim()
+  if (!trimmed) return ''
+  try {
+    const parsed = new URL(trimmed)
+    const inviteParam = parsed.searchParams.get('invite') || parsed.searchParams.get('code')
+    if (inviteParam) return inviteParam.trim()
+    const segments = parsed.pathname.split('/').filter(Boolean)
+    const undanganIdx = segments.findIndex(seg => seg.toLowerCase() === 'undangan')
+    if (undanganIdx >= 0 && segments[undanganIdx + 1]) {
+      return decodeURIComponent(segments[undanganIdx + 1]).trim()
+    }
+    if (segments.length > 0) return decodeURIComponent(segments[segments.length - 1]).trim()
+  } catch {
+    // Bukan URL, gunakan teks mentah sebagai kode/token undangan.
+  }
+  return trimmed
+}
+
+function Checkin({
+  guests,
+  search,
+  setSearch,
+  onCheckin,
+  onAdd
+}: {
+  guests: Guest[]
+  search: string
+  setSearch: (s: string) => void
+  onCheckin: (id: string) => void
+  onAdd: () => void
+}) {
+  const [cameraOpen, setCameraOpen] = useState(false)
+  const [cameraError, setCameraError] = useState('')
+  const [scanFeedback, setScanFeedback] = useState<{
+    type: 'success' | 'warning' | 'error'
+    text: string
+  } | null>(null)
+  const lastScanRef = useRef<{ value: string; time: number }>({ value: '', time: 0 })
+  const guestsRef = useRef(guests)
+  guestsRef.current = guests
+  const onCheckinRef = useRef(onCheckin)
+  onCheckinRef.current = onCheckin
+
+  useEffect(() => {
+    if (!cameraOpen) return
+    let cancelled = false
+    let started = false
+    const scanner = new Html5Qrcode('admin-qr-reader')
+
+    async function startCamera() {
+      setCameraError('')
+      try {
+        await scanner.start(
+          { facingMode: 'environment' },
+          { fps: 10, qrbox: { width: 220, height: 220 } },
+          (decodedText) => {
+            if (cancelled) return
+            const now = Date.now()
+            if (
+              lastScanRef.current.value === decodedText &&
+              now - lastScanRef.current.time < 2500
+            ) {
+              return
+            }
+            lastScanRef.current = { value: decodedText, time: now }
+
+            const extracted = extractCodeFromQr(decodedText).toLowerCase()
+            const rawLower = decodedText.trim().toLowerCase()
+            const matched = guestsRef.current.find(g =>
+              g.invitationCode.trim().toLowerCase() === extracted ||
+              g.invitationCode.trim().toLowerCase() === rawLower ||
+              (g.inviteToken && g.inviteToken.trim().toLowerCase() === extracted) ||
+              (g.inviteToken && g.inviteToken.trim().toLowerCase() === rawLower) ||
+              g.id.toLowerCase() === extracted
+            )
+
+            if (!matched) {
+              setScanFeedback({
+                type: 'error',
+                text: `QR Code "${extractCodeFromQr(decodedText)}" tidak ditemukan pada event aktif.`
+              })
+              return
+            }
+
+            if (matched.status === 'Hadir') {
+              setScanFeedback({
+                type: 'warning',
+                text: `${matched.name} (${matched.category}) sudah tercatat hadir sebelumnya.`
+              })
+              return
+            }
+
+            onCheckinRef.current(matched.id)
+            setScanFeedback({
+              type: 'success',
+              text: `Berhasil check-in: ${matched.name} (${matched.category}).`
+            })
+          },
+          () => {}
+        )
+        started = true
+      } catch {
+        if (!cancelled) {
+          setCameraError(
+            'Kamera tidak dapat dibuka. Pastikan izin kamera pada browser sudah diizinkan.'
+          )
+        }
+      }
+    }
+
+    void startCamera()
+
+    return () => {
+      cancelled = true
+      if (started) {
+        void scanner.stop().catch(() => {})
+      }
+    }
+  }, [cameraOpen])
+
+  const results = guests
+    .filter(g =>
+      g.name.toLowerCase().includes(search.toLowerCase()) ||
+      g.invitationCode.toLowerCase().includes(search.toLowerCase()) ||
+      g.category.toLowerCase().includes(search.toLowerCase())
+    )
+    .slice(0, 6)
+
   return <div className="checkin-page">
     <div className="checkin-intro"><div className="checkin-icon"><ScanLine size={26}/></div><div><h2>Meja registrasi tamu</h2><p>Cari nama atau pindai QR Code undangan untuk mencatat kehadiran.</p></div><span className="live-indicator"><i/> Siap digunakan</span></div>
     <div className="checkin-layout">
-      <section className="panel search-panel"><div className="panel-heading"><div><h3>Verifikasi undangan</h3><p>Masukkan nama atau nomor undangan tamu.</p></div></div>
-        <div className="large-search"><Search size={21}/><input value={search} onChange={e => setSearch(e.target.value)} placeholder="Cari nama tamu / nomor undangan..."/>{search && <button onClick={() => setSearch('')}><X size={17}/></button>}</div>
+      <section className="panel search-panel"><div className="panel-heading"><div><h3>Verifikasi undangan</h3><p>Masukkan nama, kategori, atau nomor undangan tamu.</p></div></div>
+        <div className="large-search"><Search size={21}/><input value={search} onChange={e => setSearch(e.target.value)} placeholder="Cari nama tamu / nomor undangan..."/>{search && <button type="button" onClick={() => setSearch('')}><X size={17}/></button>}</div>
         <div className="search-hint"><Info size={15}/> Pencarian akan menampilkan data tamu yang cocok.</div>
         <div className="result-heading"><strong>Hasil pencarian</strong><span>{results.length} tamu ditemukan</span></div>
-        {results.length ? results.map(g => <div className="checkin-result" key={g.id}><div className="guest-avatar">{g.name.split(' ').slice(0,2).map(n=>n[0]).join('').toUpperCase()}</div><div className="result-copy"><strong>{g.name}</strong><span>{g.invitationCode} · {g.institution}</span><div><CategoryBadge category={g.category}/></div></div>{g.status === 'Hadir' ? <span className="already-checkin"><Check size={14}/> Sudah hadir</span> : <button className="btn-primary small" onClick={() => onCheckin(g.id)}>Check-in</button>}</div>) : <div className="empty-state"><Users size={25}/><strong>Tamu tidak ditemukan</strong><span>Coba periksa ejaan atau tambahkan sebagai tamu baru.</span><button className="btn-primary" onClick={onAdd}><Plus size={16}/> Tambah tamu baru</button></div>}
-        <div className="walkin-box"><div><UserPlus size={18}/><span><strong>Tamu belum terdaftar?</strong><small>Catat tamu walk-in secara langsung.</small></span></div><button className="btn-secondary" onClick={onAdd}><Plus size={16}/> Tambah tamu</button></div>
+        {results.length ? results.map(g => <div className="checkin-result" key={g.id}><div className="guest-avatar">{g.name.split(' ').slice(0,2).map(n=>n[0]).join('').toUpperCase()}</div><div className="result-copy"><strong>{g.name}</strong><span>{g.invitationCode}{g.institution ? ` · ${g.institution}` : ''}</span><div><CategoryBadge category={g.category}/></div></div>{g.status === 'Hadir' ? <span className="already-checkin"><Check size={14}/> Sudah hadir</span> : <button type="button" className="action-pill action-pill--primary" onClick={() => onCheckin(g.id)}>Check-in</button>}</div>) : <div className="empty-state"><Users size={25}/><strong>Tamu tidak ditemukan</strong><span>Coba periksa ejaan atau tambahkan sebagai tamu baru.</span><button type="button" className="btn-primary" onClick={onAdd}><Plus size={16}/> Tambah tamu baru</button></div>}
+        <div className="walkin-box"><div><UserPlus size={18}/><span><strong>Tamu belum terdaftar?</strong><small>Catat tamu walk-in secara langsung.</small></span></div><button type="button" className="action-pill action-pill--info" onClick={onAdd}><Plus size={15}/> Tambah tamu</button></div>
       </section>
-      <aside className="scan-side"><section className="panel qr-panel"><div className="qr-illustration"><QrCode size={72}/><span className="scan-line"/></div><h3>Scan QR Code</h3><p>Fitur pemindaian kamera akan diaktifkan pada tahap integrasi QR.</p><button className="btn-secondary full" disabled><ScanLine size={16}/> Segera hadir</button></section><section className="panel quick-info"><h3>Petunjuk check-in</h3><div><span className="step-number">1</span><p>Cari nama atau nomor undangan tamu.</p></div><div><span className="step-number">2</span><p>Pastikan identitas dan kategori sudah benar.</p></div><div><span className="step-number">3</span><p>Tekan tombol check-in untuk menyimpan kehadiran.</p></div></section></aside>
+      <aside className="scan-side">
+        <section className="panel qr-panel">
+          {cameraOpen ? (
+            <div className="admin-qr-scanner-box">
+              <div id="admin-qr-reader" />
+            </div>
+          ) : (
+            <div className="qr-illustration"><QrCode size={72}/><span className="scan-line"/></div>
+          )}
+          <h3>Scan QR Code</h3>
+          <p>Pindai QR Code undangan tamu langsung dengan kamera untuk mencatat kehadiran secara otomatis.</p>
+          {cameraError && (
+            <div className="qr-feedback qr-feedback--error" role="alert">
+              <AlertCircle size={15} /> {cameraError}
+            </div>
+          )}
+          {scanFeedback && (
+            <div className={`qr-feedback qr-feedback--${scanFeedback.type}`} role="status">
+              {scanFeedback.type === 'success' ? <CheckCircle2 size={15} /> : <AlertCircle size={15} />}
+              <span>{scanFeedback.text}</span>
+            </div>
+          )}
+          <button
+            type="button"
+            className={`full ${cameraOpen ? 'action-pill action-pill--danger action-pill--lg' : 'btn-primary'}`}
+            onClick={() => {
+              setScanFeedback(null)
+              setCameraError('')
+              setCameraOpen(open => !open)
+            }}
+          >
+            {cameraOpen ? (
+              <><X size={16}/> Hentikan Kamera</>
+            ) : (
+              <><Camera size={16}/> Mulai Scan Kamera</>
+            )}
+          </button>
+        </section>
+        <section className="panel quick-info"><h3>Petunjuk check-in</h3><div><span className="step-number">1</span><p>Klik "Mulai Scan Kamera" lalu arahkan kamera ke QR Code undangan, atau cari nama tamu secara manual.</p></div><div><span className="step-number">2</span><p>Pastikan nama dan kategori tamu sesuai dengan data undangan.</p></div><div><span className="step-number">3</span><p>Kehadiran otomatis tersimpan setelah QR terdeteksi atau saat tombol Check-in ditekan.</p></div></section>
+      </aside>
     </div>
   </div>
 }
@@ -1019,32 +1511,52 @@ function Checkin({ guests, search, setSearch, onCheckin, onAdd }: { guests: Gues
 
 function GuestsPage({
   guests,
+  totalGuestsCount,
+  categories,
   search,
   setSearch,
+  statusFilter,
+  setStatusFilter,
+  categoryFilter,
+  setCategoryFilter,
   onCheckin,
   onDelete,
   onAdd,
   onInvite,
   onImport,
+  onExport,
   showImport,
   eventId,
   onCloseImport,
   onImported
-  
 }: {
   guests: Guest[]
+  totalGuestsCount: number
+  categories: string[]
   search: string
   setSearch: (s: string) => void
+  statusFilter: 'all' | 'Hadir' | 'Belum hadir'
+  setStatusFilter: (status: 'all' | 'Hadir' | 'Belum hadir') => void
+  categoryFilter: string
+  setCategoryFilter: (category: string) => void
   onCheckin: (id: string) => void
   onDelete: (ids: string[]) => void
   onAdd: () => void
   onInvite: (guest: Guest) => void
   onImport: () => void
+  onExport: () => void
   showImport: boolean
   eventId: string
   onCloseImport: () => void
   onImported: () => Promise<void>
 }) {
+  const activeFilterCount = (statusFilter !== 'all' ? 1 : 0) + (categoryFilter !== 'all' ? 1 : 0)
+  const [filterOpen, setFilterOpen] = useState(activeFilterCount > 0)
+
+  useEffect(() => {
+    if (activeFilterCount > 0) setFilterOpen(true)
+  }, [activeFilterCount])
+
   return (
     <>
       <div className="toolbar-row">
@@ -1053,22 +1565,28 @@ function GuestsPage({
           <input
             value={search}
             onChange={e => setSearch(e.target.value)}
-            placeholder="Cari nama, institusi, atau kode..."
+            placeholder="Cari nama, institusi, kategori, atau kode..."
           />
+          {search && (
+            <button type="button" className="toolbar-clear-btn" onClick={() => setSearch('')} aria-label="Bersihkan pencarian">
+              <X size={15} />
+            </button>
+          )}
         </div>
 
-        <button className="btn-secondary" onClick={onImport}>
+        <button type="button" className="action-pill action-pill--info action-pill--lg" onClick={onImport}>
           <Upload size={16} /> Import data
         </button>
 
         <button
-          className="btn-secondary"
-          onClick={() => alert('Fitur ekspor akan dibuat pada tahap laporan.')}
+          type="button"
+          className="action-pill action-pill--violet action-pill--lg"
+          onClick={onExport}
         >
           <Download size={16} /> Export
         </button>
 
-        <button className="btn-primary" onClick={onAdd}>
+        <button type="button" className="btn-primary" onClick={onAdd}>
           <Plus size={16} /> Tambah tamu
         </button>
       </div>
@@ -1083,15 +1601,83 @@ function GuestsPage({
       )}
 
       <section className="panel guest-list-panel">
-        <div className="panel-heading">
+        <div className="panel-heading panel-heading--wrap">
           <div>
             <h3>Daftar seluruh tamu</h3>
-            <p>{guests.length} data tamu ditampilkan · acara aktif</p>
+            <p>
+              Menampilkan {guests.length} dari {totalGuestsCount} tamu · acara aktif
+              {categoryFilter !== 'all' ? ` · Kategori: ${categoryFilter}` : ''}
+              {statusFilter !== 'all' ? ` · Status: ${statusFilter}` : ''}
+            </p>
           </div>
-          <button className="select-chip">
-            <Filter size={14} /> Filter
+          <button
+            type="button"
+            className={`action-pill ${filterOpen || activeFilterCount > 0 ? 'action-pill--primary' : 'action-pill--soft'}`}
+            onClick={() => setFilterOpen(open => !open)}
+            aria-expanded={filterOpen}
+          >
+            <Filter size={14} /> Filter{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
           </button>
         </div>
+
+        {filterOpen && (
+          <div className="guest-filter-bar">
+            <div className="guest-filter-group">
+              <span className="guest-filter-label">Status kehadiran:</span>
+              <div className="guest-filter-chips">
+                <button
+                  type="button"
+                  className={`action-pill ${statusFilter === 'all' ? 'action-pill--primary' : 'action-pill--soft'}`}
+                  onClick={() => setStatusFilter('all')}
+                >
+                  Semua
+                </button>
+                <button
+                  type="button"
+                  className={`action-pill ${statusFilter === 'Hadir' ? 'action-pill--primary' : 'action-pill--soft'}`}
+                  onClick={() => setStatusFilter('Hadir')}
+                >
+                  Sudah Hadir
+                </button>
+                <button
+                  type="button"
+                  className={`action-pill ${statusFilter === 'Belum hadir' ? 'action-pill--warning' : 'action-pill--soft'}`}
+                  onClick={() => setStatusFilter('Belum hadir')}
+                >
+                  Belum Hadir
+                </button>
+              </div>
+            </div>
+
+            <div className="guest-filter-group">
+              <label className="guest-filter-label" htmlFor="guest-category-filter">Kategori:</label>
+              <select
+                id="guest-category-filter"
+                className="stats-category-select"
+                value={categoryFilter}
+                onChange={event => setCategoryFilter(event.target.value)}
+              >
+                <option value="all">Semua Kategori</option>
+                {categories.map(category => (
+                  <option key={category} value={category}>{category}</option>
+                ))}
+              </select>
+            </div>
+
+            {activeFilterCount > 0 && (
+              <button
+                type="button"
+                className="action-pill action-pill--danger"
+                onClick={() => {
+                  setStatusFilter('all')
+                  setCategoryFilter('all')
+                }}
+              >
+                <RotateCcw size={13} /> Reset filter
+              </button>
+            )}
+          </div>
+        )}
 
         <GuestTable
           guests={guests}
@@ -1156,7 +1742,8 @@ function GuestTable({
           <span>{selectedIds.length} tamu dipilih</span>
 
           <button
-            className="btn-secondary"
+            type="button"
+            className="action-pill action-pill--danger"
             disabled={selectedIds.length === 0}
             onClick={() => {
               onDelete(selectedIds)
@@ -1167,7 +1754,8 @@ function GuestTable({
           </button>
 
           <button
-            className="btn-secondary"
+            type="button"
+            className="action-pill action-pill--danger-outline"
             disabled={guests.length === 0}
             onClick={() => onDelete(guests.map(g => g.id))}
           >
@@ -1245,19 +1833,21 @@ function GuestTable({
                     <div className="table-actions">
                       {onInvite && (
                         <button
-                          className="table-action"
+                          type="button"
+                          className="action-pill action-pill--info"
                           onClick={() => onInvite(g)}
                         >
-                          Undangan / QR
+                          <QrCode size={13} /> Undangan / QR
                         </button>
                       )}
 
                       {g.status === 'Belum hadir' && onCheckin && (
                         <button
-                          className="table-action"
+                          type="button"
+                          className="action-pill action-pill--primary"
                           onClick={() => onCheckin(g.id)}
                         >
-                          Check-in
+                          <Check size={13} /> Check-in
                         </button>
                       )}
                     </div>

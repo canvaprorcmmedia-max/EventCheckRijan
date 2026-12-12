@@ -4,6 +4,7 @@ import App from './App'
 import AuthGate from './components/AuthGate'
 import PortalPage from './components/PortalPage'
 import './index.css'
+import './ui-enhancements.css'
 
 const isPortalRoute = window.location.pathname.startsWith('/portal/')
 
