@@ -151,6 +151,8 @@ export default function StaffDashboard({
   onLogout
 }: Props) {
   const [events, setEvents] = useState<AssignedEvent[]>([])
+  const [eventLogos, setEventLogos] = useState<Record<string, { url: string; name: string }>>({})
+  const [failedLogoIds, setFailedLogoIds] = useState<Record<string, boolean>>({})
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [selectedEvent, setSelectedEvent] =
@@ -214,6 +216,29 @@ export default function StaffDashboard({
       )
 
     setEvents(assignedEvents)
+    setFailedLogoIds({})
+    const ids = assignedEvents.map(item => item.id)
+    if (ids.length > 0) {
+      const { data: assetData } = await supabase
+        .from('event_branding_assets')
+        .select('event_id, display_name, object_path')
+        .in('event_id', ids)
+        .order('sort_order', { ascending: true })
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+      const map: Record<string, { url: string; name: string }> = {}
+      for (const asset of assetData || []) {
+        if (!map[asset.event_id]) {
+          map[asset.event_id] = {
+            url: supabase.storage.from('eventcheck-branding').getPublicUrl(asset.object_path).data.publicUrl,
+            name: asset.display_name
+          }
+        }
+      }
+      setEventLogos(map)
+    } else {
+      setEventLogos({})
+    }
     setLoading(false)
   }
 
@@ -624,10 +649,22 @@ export default function StaffDashboard({
           </div>
         ) : (
           <div className="staff-event-list">
-            {events.map(event => (
+            {events.map(event => {
+              const eventLogo = eventLogos[event.id]
+              const showEventLogo = Boolean(eventLogo?.url && !failedLogoIds[event.id])
+              return (
               <article className="staff-event-card" key={event.id}>
-                <div className="staff-event-icon">
-                  <CalendarCheck size={23} />
+                <div className={`staff-event-icon ${showEventLogo ? 'staff-event-icon--logo' : ''}`}>
+                  {showEventLogo ? (
+                    <img
+                      src={eventLogo.url}
+                      alt={eventLogo.name || `Logo ${event.name}`}
+                      className="event-logo-icon-img"
+                      onError={() => setFailedLogoIds(prev => ({ ...prev, [event.id]: true }))}
+                    />
+                  ) : (
+                    <CalendarCheck size={23} />
+                  )}
                 </div>
 
                 <div className="staff-event-info">
@@ -658,7 +695,8 @@ export default function StaffDashboard({
                   {selectedEvent?.id === event.id ? 'Terpilih' : 'Pilih Acara'}
                 </button>
               </article>
-            ))}
+              )
+            })}
           </div>
         )}
 

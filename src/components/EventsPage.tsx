@@ -30,6 +30,8 @@ type EventItem = {
 
 export default function EventsPage({ onEventsChanged }: { onEventsChanged?: () => void | Promise<void> }) {
   const [events, setEvents] = useState<EventItem[]>([])
+  const [eventLogos, setEventLogos] = useState<Record<string, { url: string; name: string }>>({})
+  const [failedLogoIds, setFailedLogoIds] = useState<Record<string, boolean>>({})
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [processingId, setProcessingId] = useState<string | null>(null)
@@ -55,8 +57,35 @@ export default function EventsPage({ onEventsChanged }: { onEventsChanged?: () =
     if (error) {
       setError(`Gagal mengambil data acara: ${error.message}`)
       setEvents([])
+      setEventLogos({})
     } else {
-      setEvents((data || []) as EventItem[])
+      const list = (data || []) as EventItem[]
+      setEvents(list)
+      setFailedLogoIds({})
+
+      const ids = list.map(item => item.id)
+      if (ids.length > 0) {
+        const { data: assetData } = await supabase
+          .from('event_branding_assets')
+          .select('event_id, display_name, object_path')
+          .in('event_id', ids)
+          .order('sort_order', { ascending: true })
+          .order('created_at', { ascending: true })
+          .order('id', { ascending: true })
+
+        const map: Record<string, { url: string; name: string }> = {}
+        for (const asset of assetData || []) {
+          if (!map[asset.event_id]) {
+            map[asset.event_id] = {
+              url: supabase.storage.from('eventcheck-branding').getPublicUrl(asset.object_path).data.publicUrl,
+              name: asset.display_name
+            }
+          }
+        }
+        setEventLogos(map)
+      } else {
+        setEventLogos({})
+      }
     }
 
     setLoading(false)
@@ -402,10 +431,22 @@ export default function EventsPage({ onEventsChanged }: { onEventsChanged?: () =
               const isProcessing = processingId === event.id
               const anyProcessing = processingId !== null
 
+              const eventLogo = eventLogos[event.id]
+              const showEventLogo = Boolean(eventLogo?.url && !failedLogoIds[event.id])
+
               return (
                 <article className="event-item" key={event.id}>
-                  <div className="event-item-icon">
-                    <CalendarDays size={22} />
+                  <div className={`event-item-icon ${showEventLogo ? 'event-item-icon--logo' : ''}`}>
+                    {showEventLogo ? (
+                      <img
+                        src={eventLogo.url}
+                        alt={eventLogo.name || `Logo ${event.name}`}
+                        className="event-logo-icon-img"
+                        onError={() => setFailedLogoIds(prev => ({ ...prev, [event.id]: true }))}
+                      />
+                    ) : (
+                      <CalendarDays size={22} />
+                    )}
                   </div>
 
                   <div className="event-item-info">
@@ -440,7 +481,14 @@ export default function EventsPage({ onEventsChanged }: { onEventsChanged?: () =
                       {logoEventId === event.id ? 'Tutup logo event' : 'Kelola logo event'}
                     </button>
                     {logoEventId === event.id && (
-                      <EventLogoManager eventId={event.id} eventName={event.name} onChanged={onEventsChanged} />
+                      <EventLogoManager
+                        eventId={event.id}
+                        eventName={event.name}
+                        onChanged={async () => {
+                          await loadEvents()
+                          await onEventsChanged?.()
+                        }}
+                      />
                     )}
 
                     <div className="event-portal-link">

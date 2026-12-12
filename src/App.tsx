@@ -717,6 +717,8 @@ const pageContent = () => {
   activePage={page}
   activeEvents={activeEvents}
   selectedEventId={activeEvent?.id || ''}
+  primaryLogoUrl={brandingAssets[0]?.url}
+  primaryLogoAlt={brandingAssets[0]?.display_name}
   onSelectEvent={selectActiveEvent}
   onNavigate={setPage}
   mobileOpen={mobileOpen}
@@ -879,10 +881,29 @@ function Dashboard({
   const total = guests.length
   const percent = total ? Math.round(present / total * 100) : 0
   const bars = [18, 28, 24, 42, 35, 57, 48, 68, 52, 78, 63, 91]
+  const primaryLogo = brandingAssets[0]
+  const extraLogos = brandingAssets.slice(1, 5)
+  const [primaryLogoError, setPrimaryLogoError] = useState(false)
+
+  useEffect(() => {
+    setPrimaryLogoError(false)
+  }, [primaryLogo?.url])
+
+  const showPrimaryLogo = Boolean(primaryLogo?.url && !primaryLogoError)
+
   return <>
     <div className="event-banner">
-  <div className="event-banner-icon">
-    <CalendarDays size={22} />
+  <div className={`event-banner-icon ${showPrimaryLogo ? 'event-banner-icon--logo' : ''}`}>
+    {showPrimaryLogo ? (
+      <img
+        src={primaryLogo.url}
+        alt={primaryLogo.display_name || `Logo ${activeEvent?.name || 'event'}`}
+        className="event-logo-icon-img"
+        onError={() => setPrimaryLogoError(true)}
+      />
+    ) : (
+      <CalendarDays size={22} />
+    )}
   </div>
 
   <div className="event-banner-copy">
@@ -924,8 +945,8 @@ function Dashboard({
     </p>
   </div>
 
-  {brandingAssets.length > 0 && <div className="dashboard-event-logos">
-    {brandingAssets.slice(0, 4).map(asset => <img key={asset.id} src={asset.url} alt={asset.display_name} onError={event => { event.currentTarget.style.display = 'none' }} style={{ width: 54, height: 46, objectFit: 'contain', background: 'white', borderRadius: 6, padding: 4 }} />)}
+  {extraLogos.length > 0 && <div className="dashboard-event-logos">
+    {extraLogos.map(asset => <img key={asset.id} src={asset.url} alt={asset.display_name} onError={event => { event.currentTarget.style.display = 'none' }} style={{ width: 54, height: 46, objectFit: 'contain', background: 'white', borderRadius: 6, padding: 4 }} />)}
   </div>}
   <button
     className="banner-button"

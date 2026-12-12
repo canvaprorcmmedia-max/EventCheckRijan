@@ -27,6 +27,21 @@
 .event-logos button:disabled { cursor: not-allowed; opacity: 0.5; }
 .event-logos button:focus-visible, .event-logos input:focus-visible { outline: 2px solid #39794b; outline-offset: 2px; }
 .dashboard-event-logos { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-width: 0; position: relative; z-index: 1; }
+.event-avatar--logo,
+.event-banner-icon--logo,
+.event-item-icon--logo,
+.staff-event-icon--logo {
+  background: #ffffff !important;
+  padding: 4px;
+  overflow: hidden;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+}
+.event-logo-icon-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
 @media (max-width: 800px) {
   .event-banner { flex-wrap: wrap; }
   .dashboard-event-logos { flex-basis: 100%; }

@@ -1,4 +1,5 @@
 
+import { useEffect, useState } from 'react'
 import {
   LayoutDashboard, ScanLine, Users, ChartNoAxesCombined, CalendarDays,
   Settings, LogOut, X, UserCog
@@ -18,6 +19,8 @@ type EventOption = { id: string; name: string }
 interface SidebarProps {
   activeEvents: EventOption[]
   selectedEventId: string
+  primaryLogoUrl?: string
+  primaryLogoAlt?: string
   onSelectEvent: (eventId: string) => void
   activePage: Page
   onNavigate: (page: Page) => void
@@ -43,12 +46,23 @@ export default function Sidebar({
   activePage,
   activeEvents,
   selectedEventId,
+  primaryLogoUrl,
+  primaryLogoAlt,
   onSelectEvent,
   onNavigate,
   mobileOpen,
   onClose,
   onLogout
 }: SidebarProps) {
+  const [logoError, setLogoError] = useState(false)
+
+  useEffect(() => {
+    setLogoError(false)
+  }, [primaryLogoUrl])
+
+  const selectedEvent = activeEvents.find(event => event.id === selectedEventId)
+  const showLogo = Boolean(primaryLogoUrl && !logoError)
+
   return (
     <>
       {mobileOpen && (
@@ -82,9 +96,20 @@ export default function Sidebar({
         <div className="workspace-label">WORKSPACE</div>
 
         <div className="event-switcher">
-          <div className="event-avatar">{activeEvents.find(event => event.id === selectedEventId)?.name?.charAt(0).toUpperCase() || 'E'}</div>
+          <div className={`event-avatar ${showLogo ? 'event-avatar--logo' : ''}`}>
+            {showLogo ? (
+              <img
+                src={primaryLogoUrl}
+                alt={primaryLogoAlt || `Logo ${selectedEvent?.name || 'event'}`}
+                className="event-logo-icon-img"
+                onError={() => setLogoError(true)}
+              />
+            ) : (
+              selectedEvent?.name?.charAt(0).toUpperCase() || 'E'
+            )}
+          </div>
           <div className="event-switcher-copy">
-            <strong>{activeEvents.find(event => event.id === selectedEventId)?.name || 'Pilih event aktif'}</strong>
+            <strong>{selectedEvent?.name || 'Pilih event aktif'}</strong>
             <small>{activeEvents.length} event tersedia</small>
           </div>
           <span className="status-dot" />
