@@ -1,0 +1,245 @@
+import { useState } from 'react'
+import { QRCodeSVG } from 'qrcode.react'
+import {
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
+  QrCode,
+  X,
+} from 'lucide-react'
+
+export type QrEventSummary = {
+  id: string
+  name: string
+  event_date?: string | null
+  location?: string | null
+  status: 'draft' | 'active' | 'archived'
+  portal_slug?: string | null
+  public_slug?: string | null
+}
+
+export function getPublicCheckinUrl(event: QrEventSummary): string {
+  const slug = event.public_slug?.trim() || event.portal_slug?.trim() || event.id
+  return `${window.location.origin}/event/${encodeURIComponent(slug)}/checkin`
+}
+
+export default function EventQrModal({
+  event,
+  onClose,
+}: {
+  event: QrEventSummary
+  onClose: () => void
+}) {
+  const [copied, setCopied] = useState(false)
+  const [error, setError] = useState('')
+  const [downloading, setDownloading] = useState(false)
+
+  const checkinUrl = getPublicCheckinUrl(event)
+
+  async function handleCopy() {
+    setError('')
+    try {
+      await navigator.clipboard.writeText(checkinUrl)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 2200)
+    } catch {
+      const input = document.createElement('textarea')
+      input.value = checkinUrl
+      input.setAttribute('readonly', '')
+      input.style.position = 'fixed'
+      input.style.opacity = '0'
+      document.body.appendChild(input)
+      input.select()
+      const ok = document.execCommand('copy')
+      input.remove()
+      if (ok) {
+        setCopied(true)
+        window.setTimeout(() => setCopied(false), 2200)
+      } else {
+        setError('Link tidak dapat disalin otomatis. Silakan salin manual.')
+      }
+    }
+  }
+
+  function handleOpenForm() {
+    if (event.status !== 'active') {
+      setError('Event harus berstatus Aktif agar tamu dapat membuka halaman check-in publik.')
+      return
+    }
+    window.open(checkinUrl, '_blank', 'noopener,noreferrer')
+  }
+
+  async function handleDownloadPng() {
+    setError('')
+    setDownloading(true)
+    try {
+      const svgEl = document.getElementById('event-checkin-qr-svg')
+      if (!svgEl) throw new Error('Elemen QR tidak ditemukan.')
+
+      const serializer = new XMLSerializer()
+      const svgString = serializer.serializeToString(svgEl)
+      const svgBlob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' })
+      const svgUrl = URL.createObjectURL(svgBlob)
+
+      try {
+        const qrImg = new Image()
+        await new Promise<void>((resolve, reject) => {
+          qrImg.onload = () => resolve()
+          qrImg.onerror = () => reject(new Error('Gagal merender QR Code.'))
+          qrImg.src = svgUrl
+        })
+
+        // Canvas resolusi tinggi siap cetak (1200 x 1500 px)
+        const width = 1200
+        const height = 1500
+        const canvas = document.createElement('canvas')
+        canvas.width = width
+        canvas.height = height
+        const ctx = canvas.getContext('2d')
+        if (!ctx) throw new Error('Canvas tidak tersedia.')
+
+        // Background putih bersih
+        ctx.fillStyle = '#ffffff'
+        ctx.fillRect(0, 0, width, height)
+
+        // Header banner hijau emerald
+        ctx.fillStyle = '#168456'
+        ctx.fillRect(0, 0, width, 240)
+
+        ctx.fillStyle = '#d1fae5'
+        ctx.font = 'bold 28px Inter, system-ui, sans-serif'
+        ctx.textAlign = 'center'
+        ctx.fillText('CHECK-IN MANDIRI TAMU', width / 2, 90)
+
+        ctx.fillStyle = '#ffffff'
+        ctx.font = 'bold 46px Inter, system-ui, sans-serif'
+        const displayName = event.name.length > 36 ? `${event.name.slice(0, 33)}...` : event.name
+        ctx.fillText(displayName, width / 2, 165)
+
+        // Sub-info tanggal & lokasi
+        const metaParts: string[] = []
+        if (event.event_date) {
+          metaParts.push(
+            new Date(`${event.event_date}T00:00:00`).toLocaleDateString('id-ID', {
+              day: 'numeric',
+              month: 'long',
+              year: 'numeric',
+            })
+          )
+        }
+        if (event.location) metaParts.push(event.location)
+        if (metaParts.length > 0) {
+          ctx.fillStyle = '#475569'
+          ctx.font = '500 28px Inter, system-ui, sans-serif'
+          ctx.fillText(metaParts.join('  •  '), width / 2, 315)
+        }
+
+        // Bingkai QR
+        const qrSize = 760
+        const qrX = (width - qrSize) / 2
+        const qrY = 380
+        ctx.strokeStyle = '#d1fae5'
+        ctx.lineWidth = 8
+        ctx.strokeRect(qrX - 30, qrY - 30, qrSize + 60, qrSize + 60)
+
+        ctx.drawImage(qrImg, qrX, qrY, qrSize, qrSize)
+
+        // Footer instruksi
+        ctx.fillStyle = '#172b4d'
+        ctx.font = 'bold 34px Inter, system-ui, sans-serif'
+        ctx.fillText('Scan QR Code untuk Registrasi & Check-in', width / 2, 1265)
+
+        ctx.fillStyle = '#64748b'
+        ctx.font = '400 24px Inter, system-ui, sans-serif'
+        ctx.fillText(checkinUrl, width / 2, 1320)
+
+        ctx.fillStyle = '#168456'
+        ctx.font = 'bold 24px Inter, system-ui, sans-serif'
+        ctx.fillText('EventCheckRijan', width / 2, 1420)
+
+        const pngUrl = canvas.toDataURL('image/png')
+        const link = document.createElement('a')
+        const safeName = event.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'event'
+        link.href = pngUrl
+        link.download = `qr-checkin-${safeName}.png`
+        link.click()
+      } finally {
+        URL.revokeObjectURL(svgUrl)
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal mengunduh QR Code.')
+    } finally {
+      setDownloading(false)
+    }
+  }
+
+  return (
+    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="qr-modal-title">
+      <div className="modal qr-tamu-modal">
+        <div className="modal-head">
+          <div>
+            <h2 id="qr-modal-title">QR Tamu — Registrasi &amp; Check-in Mandiri</h2>
+            <p>{event.name}</p>
+          </div>
+          <button type="button" className="icon-button" onClick={onClose} aria-label="Tutup">
+            <X size={18} />
+          </button>
+        </div>
+
+        {event.status !== 'active' && (
+          <div className="events-message events-error" style={{ marginBottom: 14 }}>
+            Event ini berstatus <strong>{event.status}</strong>. Aktifkan event agar tamu dapat melakukan check-in melalui QR ini.
+          </div>
+        )}
+
+        {error && (
+          <div className="events-message events-error" style={{ marginBottom: 14 }}>
+            {error}
+          </div>
+        )}
+
+        <div className="qr-tamu-preview-box">
+          <div className="qr-tamu-badge">
+            <QrCode size={14} /> SCAN UNTUK CHECK-IN
+          </div>
+          <div className="invite-qr">
+            <QRCodeSVG
+              id="event-checkin-qr-svg"
+              value={checkinUrl}
+              size={210}
+              level="H"
+              includeMargin
+            />
+          </div>
+          <p className="qr-tamu-url" title={checkinUrl}>{checkinUrl}</p>
+        </div>
+
+        <div className="qr-tamu-actions">
+          <button type="button" className="action-pill action-pill--info action-pill--lg" onClick={() => void handleCopy()}>
+            {copied ? <Check size={15} /> : <Copy size={15} />}
+            {copied ? 'Link Tersalin' : 'Copy Link'}
+          </button>
+
+          <button
+            type="button"
+            className="action-pill action-pill--soft action-pill--lg"
+            onClick={handleOpenForm}
+            disabled={event.status !== 'active'}
+          >
+            <ExternalLink size={15} /> Buka Halaman Form
+          </button>
+
+          <button
+            type="button"
+            className="action-pill action-pill--primary action-pill--lg"
+            onClick={() => void handleDownloadPng()}
+            disabled={downloading}
+          >
+            <Download size={15} /> {downloading ? 'Menyiapkan...' : 'Download QR (PNG)'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}

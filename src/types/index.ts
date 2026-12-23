@@ -14,4 +14,5 @@ export interface Guest {
   status: GuestStatus
   checkedInAt?: string
   source: 'Undangan' | 'Walk-in'
+  customResponses?: Record<string, unknown>
 }

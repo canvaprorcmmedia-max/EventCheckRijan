@@ -12,10 +12,14 @@ import {
   Trash2,
   Copy,
   ExternalLink,
-  Link2
+  Link2,
+  QrCode,
+  SlidersHorizontal
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import EventLogoManager from './EventLogoManager'
+import EventQrModal from './EventQrModal'
+import FormBuilderModal from './FormBuilderModal'
 
 type EventItem = {
   id: string
@@ -25,6 +29,8 @@ type EventItem = {
   location: string | null
   status: 'draft' | 'active' | 'archived'
   portal_slug: string
+  public_slug?: string | null
+  form_schema?: unknown
   created_at: string
 }
 
@@ -37,6 +43,8 @@ export default function EventsPage({ onEventsChanged }: { onEventsChanged?: () =
   const [processingId, setProcessingId] = useState<string | null>(null)
   const [showForm, setShowForm] = useState(false)
   const [logoEventId, setLogoEventId] = useState<string | null>(null)
+  const [qrEvent, setQrEvent] = useState<EventItem | null>(null)
+  const [formBuilderEvent, setFormBuilderEvent] = useState<EventItem | null>(null)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
 
@@ -51,7 +59,7 @@ export default function EventsPage({ onEventsChanged }: { onEventsChanged?: () =
 
     const { data, error } = await supabase
       .from('events')
-      .select('id, name, description, event_date, location, status, portal_slug, created_at')
+      .select('id, name, description, event_date, location, status, portal_slug, public_slug, form_schema, created_at')
       .order('created_at', { ascending: false })
 
     if (error) {
@@ -472,14 +480,32 @@ export default function EventsPage({ onEventsChanged }: { onEventsChanged?: () =
                       </span>
                     </div>
 
-                    <button
-                      type="button"
-                      className="btn-secondary event-logo-toggle"
-                      onClick={() => setLogoEventId(current => current === event.id ? null : event.id)}
-                      aria-expanded={logoEventId === event.id}
-                    >
-                      {logoEventId === event.id ? 'Tutup logo event' : 'Kelola logo event'}
-                    </button>
+                    <div className="event-extra-tools">
+                      <button
+                        type="button"
+                        className="btn-secondary event-logo-toggle"
+                        onClick={() => setLogoEventId(current => current === event.id ? null : event.id)}
+                        aria-expanded={logoEventId === event.id}
+                      >
+                        {logoEventId === event.id ? 'Tutup logo event' : 'Kelola logo event'}
+                      </button>
+
+                      <button
+                        type="button"
+                        className="action-pill action-pill--primary"
+                        onClick={() => setQrEvent(event)}
+                      >
+                        <QrCode size={14} /> QR Tamu
+                      </button>
+
+                      <button
+                        type="button"
+                        className="action-pill action-pill--info"
+                        onClick={() => setFormBuilderEvent(event)}
+                      >
+                        <SlidersHorizontal size={14} /> Atur Form (Draf Isian)
+                      </button>
+                    </div>
                     {logoEventId === event.id && (
                       <EventLogoManager
                         eventId={event.id}
@@ -589,6 +615,24 @@ export default function EventsPage({ onEventsChanged }: { onEventsChanged?: () =
           )}
         </div>
       </div>
+
+      {qrEvent && (
+        <EventQrModal
+          event={qrEvent}
+          onClose={() => setQrEvent(null)}
+        />
+      )}
+
+      {formBuilderEvent && (
+        <FormBuilderModal
+          event={formBuilderEvent}
+          onClose={() => setFormBuilderEvent(null)}
+          onSaved={async () => {
+            await loadEvents()
+            await onEventsChanged?.()
+          }}
+        />
+      )}
     </section>
   )
 }

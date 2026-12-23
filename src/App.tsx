@@ -16,12 +16,20 @@ import {
   Search, Filter, CheckCircle2, ScanLine,
   Upload, CalendarDays, MapPin, ChevronRight, X,
   QrCode, UserPlus, Check, Info, ChartNoAxesCombined,
-  Camera, AlertCircle, RotateCcw
+  Camera, AlertCircle, RotateCcw, SlidersHorizontal
 } from 'lucide-react'
 import Sidebar, { type Page } from './components/Sidebar'
 import Topbar, { type AdminAccountInfo } from './components/Topbar'
 import StatCard from './components/StatCard'
+import ColumnSettingsModal, { type DynamicColumnDef } from './components/ColumnSettingsModal'
 import type { Guest, GuestCategory } from './types'
+import {
+  formatResponseValue,
+  normalizeFormSchema,
+  normalizeTableConfig,
+  type FormField,
+  type TableColumnPreference,
+} from './types/form'
 import ExcelJS from 'exceljs'
 import { jsPDF } from 'jspdf'
 import autoTable from 'jspdf-autotable'
@@ -33,6 +41,10 @@ type ActiveEvent = {
   event_date: string | null
   location: string | null
   status: 'draft' | 'active' | 'archived'
+  portal_slug?: string | null
+  public_slug?: string | null
+  form_schema?: unknown
+  table_config?: unknown
 }
 type BrandingAsset = {
   id: string
@@ -178,7 +190,7 @@ useEffect(() => {
     async function loadActiveEvents() {
       const { data, error } = await supabase
         .from('events')
-        .select('id, name, description, event_date, location, status')
+        .select('id, name, description, event_date, location, status, portal_slug, public_slug, form_schema, table_config')
         .eq('status', 'active')
         .order('event_date', { ascending: false })
 
@@ -372,7 +384,10 @@ useEffect(() => {
       if (statusFilter !== 'all' && g.status !== statusFilter) return false
       if (categoryFilter !== 'all' && g.category.trim() !== categoryFilter) return false
       if (!query) return true
-      return `${g.name} ${g.invitationCode} ${g.institution} ${g.category}`.toLowerCase().includes(query)
+      const customText = g.customResponses
+        ? Object.values(g.customResponses).map(v => formatResponseValue(v)).join(' ')
+        : ''
+      return `${g.name} ${g.invitationCode} ${g.institution} ${g.category} ${customText}`.toLowerCase().includes(query)
     })
   }, [guests, search, statusFilter, categoryFilter])
 
@@ -800,6 +815,13 @@ const pageContent = () => {
         onExport={() => setPage('reports')}
         showImport={showImport}
         eventId={activeEvent?.id || ''}
+        activeEvent={activeEvent}
+        onTableConfigSaved={(prefs) => {
+          if (!activeEvent) return
+          const nextConfig = { columns: prefs }
+          setActiveEvent({ ...activeEvent, table_config: nextConfig })
+          setActiveEvents(prev => prev.map(ev => ev.id === activeEvent.id ? { ...ev, table_config: nextConfig } : ev))
+        }}
         onCloseImport={() => setShowImport(false)}
         onImported={async () => {
           if (!activeEvent?.id) return
@@ -823,7 +845,7 @@ const pageContent = () => {
 
   if (page === 'events') return <EventsPage onEventsChanged={async () => {
     setBrandingRefresh(value => value + 1)
-    const { data } = await supabase.from('events').select('id, name, description, event_date, location, status').eq('status', 'active').order('event_date', { ascending: false })
+    const { data } = await supabase.from('events').select('id, name, description, event_date, location, status, portal_slug, public_slug, form_schema, table_config').eq('status', 'active').order('event_date', { ascending: false })
     const available = (data || []) as ActiveEvent[]
     setActiveEvents(available)
     const stillSelected = available.find(event => event.id === activeEvent?.id) || available[0] || null
@@ -1721,6 +1743,42 @@ function Checkin({
 }
 
 
+function getGuestColumnText(guest: Guest, colKey: string): string {
+  if (colKey === 'name') return guest.name
+  if (colKey === 'institution') return guest.institution || '—'
+  if (colKey === 'category') return guest.category
+  if (colKey === 'source') return guest.source
+  if (colKey === 'status') return guest.status
+  if (colKey === 'invitationCode') return guest.invitationCode
+  if (colKey === 'checkedInAt') {
+    return guest.checkedInAt
+      ? new Date(guest.checkedInAt).toLocaleString('id-ID', {
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hour12: false,
+        })
+      : '—'
+  }
+  if (colKey.startsWith('field:')) {
+    const fieldId = colKey.slice(6)
+    return formatResponseValue(guest.customResponses?.[fieldId])
+  }
+  return '—'
+}
+
+const CORE_GUEST_COLUMNS: DynamicColumnDef[] = [
+  { key: 'name', label: 'Nama Tamu' },
+  { key: 'institution', label: 'Instansi' },
+  { key: 'category', label: 'Kategori' },
+  { key: 'source', label: 'Sumber' },
+  { key: 'status', label: 'Status' },
+  { key: 'checkedInAt', label: 'Waktu Check-in' },
+]
+
 function GuestsPage({
   guests,
   totalGuestsCount,
@@ -1739,6 +1797,8 @@ function GuestsPage({
   onExport,
   showImport,
   eventId,
+  activeEvent,
+  onTableConfigSaved,
   onCloseImport,
   onImported
 }: {
@@ -1759,15 +1819,149 @@ function GuestsPage({
   onExport: () => void
   showImport: boolean
   eventId: string
+  activeEvent: ActiveEvent | null
+  onTableConfigSaved: (prefs: TableColumnPreference[]) => void
   onCloseImport: () => void
   onImported: () => Promise<void>
 }) {
-  const activeFilterCount = (statusFilter !== 'all' ? 1 : 0) + (categoryFilter !== 'all' ? 1 : 0)
+  const [customFilters, setCustomFilters] = useState<Record<string, string>>({})
+  const [showColumnModal, setShowColumnModal] = useState(false)
+  const [exportMenuOpen, setExportMenuOpen] = useState(false)
+
+  useEffect(() => {
+    setCustomFilters({})
+  }, [eventId])
+
+  const formFields: FormField[] = useMemo(
+    () => normalizeFormSchema(activeEvent?.form_schema).filter(f => f.enabled !== false),
+    [activeEvent?.form_schema]
+  )
+
+  const dropdownFilterFields = useMemo(
+    () => formFields.filter(f => (f.type === 'select' || f.type === 'radio') && (f.options?.length ?? 0) > 0),
+    [formFields]
+  )
+
+  const allColumns: DynamicColumnDef[] = useMemo(() => {
+    const customCols: DynamicColumnDef[] = formFields
+      .filter(f => f.id !== 'nama_lengkap')
+      .map(f => ({
+        key: `field:${f.id}`,
+        label: f.label,
+        isCustom: true,
+      }))
+    return [...CORE_GUEST_COLUMNS, ...customCols]
+  }, [formFields])
+
+  const columnPreferences: TableColumnPreference[] = useMemo(() => {
+    const fromDb = normalizeTableConfig(activeEvent?.table_config).columns
+    if (fromDb && fromDb.length > 0) return fromDb
+    if (eventId) {
+      try {
+        const cached = window.localStorage.getItem(`eventcheckrijan:table-config:${eventId}`)
+        if (cached) {
+          const parsed = normalizeTableConfig(JSON.parse(cached)).columns
+          if (parsed && parsed.length > 0) return parsed
+        }
+      } catch {
+        // Abaikan error localStorage
+      }
+    }
+    return []
+  }, [activeEvent?.table_config, eventId])
+
+  const visibleColumns: DynamicColumnDef[] = useMemo(() => {
+    if (columnPreferences.length === 0) {
+      // Default: tampilkan kolom inti (kecuali institution jika belum diatur, atau tampilkan semua kolom form custom)
+      return allColumns.filter(col => col.key !== 'institution')
+    }
+    const prefMap = new Map(columnPreferences.map(p => [p.key, p]))
+    return [...allColumns]
+      .sort((a, b) => {
+        const pa = prefMap.get(a.key)
+        const pb = prefMap.get(b.key)
+        if (pa && pb) return pa.order - pb.order
+        if (pa) return -1
+        if (pb) return 1
+        return 0
+      })
+      .filter(col => prefMap.get(col.key)?.visible ?? true)
+  }, [allColumns, columnPreferences])
+
+  const displayedGuests = useMemo(() => {
+    const activeEntries = Object.entries(customFilters).filter(([, val]) => val && val !== 'all')
+    if (activeEntries.length === 0) return guests
+    return guests.filter(g =>
+      activeEntries.every(([fieldId, expected]) => {
+        const actual = g.customResponses?.[fieldId]
+        return String(actual ?? '') === expected
+      })
+    )
+  }, [guests, customFilters])
+
+  const activeCustomFilterCount = Object.values(customFilters).filter(v => v && v !== 'all').length
+  const activeFilterCount = (statusFilter !== 'all' ? 1 : 0) + (categoryFilter !== 'all' ? 1 : 0) + activeCustomFilterCount
   const [filterOpen, setFilterOpen] = useState(activeFilterCount > 0)
 
   useEffect(() => {
     if (activeFilterCount > 0) setFilterOpen(true)
   }, [activeFilterCount])
+
+  async function handleDynamicExport(format: 'xlsx' | 'csv', scope: 'active' | 'all') {
+    setExportMenuOpen(false)
+    const cols = scope === 'active' ? visibleColumns : allColumns
+    const safeEvent = (activeEvent?.name || 'eventcheckrijan')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+    const filename = `${safeEvent}-tamu-${scope === 'active' ? 'kolom-aktif' : 'semua-kolom'}`
+
+    if (format === 'csv') {
+      const escapeCsv = (val: string) => {
+        const safe = /^[=+\-@\t\r]/.test(val) ? `'${val}` : val
+        return `"${safe.replace(/"/g, '""')}"`
+      }
+      const header = ['No', ...cols.map(c => c.label)].map(escapeCsv).join(',')
+      const rows = displayedGuests.map((g, idx) =>
+        [String(idx + 1), ...cols.map(c => getGuestColumnText(g, c.key))].map(escapeCsv).join(',')
+      )
+      const csvContent = '\uFEFF' + [header, ...rows].join('\r\n')
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `${filename}.csv`
+      a.click()
+      URL.revokeObjectURL(url)
+      return
+    }
+
+    const workbook = new ExcelJS.Workbook()
+    workbook.creator = 'EventCheckRijan'
+    const ws = workbook.addWorksheet('Data Tamu')
+    const headerRow = ws.addRow(['No', ...cols.map(c => c.label)])
+    headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } }
+    headerRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF168456' } }
+
+    displayedGuests.forEach((g, idx) => {
+      ws.addRow([idx + 1, ...cols.map(c => getGuestColumnText(g, c.key))])
+    })
+
+    ws.columns.forEach((col, idx) => {
+      col.width = idx === 0 ? 6 : 22
+    })
+
+    const buffer = await workbook.xlsx.writeBuffer()
+    const blob = new Blob([buffer as BlobPart], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${filename}.xlsx`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
 
   return (
     <>
@@ -1777,7 +1971,7 @@ function GuestsPage({
           <input
             value={search}
             onChange={e => setSearch(e.target.value)}
-            placeholder="Cari nama, institusi, kategori, atau kode..."
+            placeholder="Cari nama, kode, atau isian form tamu..."
           />
           {search && (
             <button type="button" className="toolbar-clear-btn" onClick={() => setSearch('')} aria-label="Bersihkan pencarian">
@@ -1786,22 +1980,60 @@ function GuestsPage({
           )}
         </div>
 
+        <button type="button" className="action-pill action-pill--soft action-pill--lg" onClick={() => setShowColumnModal(true)}>
+          <SlidersHorizontal size={16} /> Atur Kolom
+        </button>
+
         <button type="button" className="action-pill action-pill--info action-pill--lg" onClick={onImport}>
           <Upload size={16} /> Import data
         </button>
 
-        <button
-          type="button"
-          className="action-pill action-pill--violet action-pill--lg"
-          onClick={onExport}
-        >
-          <Download size={16} /> Export
-        </button>
+        <div className="export-dropdown-wrap">
+          <button
+            type="button"
+            className="action-pill action-pill--violet action-pill--lg"
+            onClick={() => setExportMenuOpen(prev => !prev)}
+            aria-expanded={exportMenuOpen}
+          >
+            <Download size={16} /> Export
+          </button>
+
+          {exportMenuOpen && (
+            <div className="export-dropdown-menu">
+              <button type="button" onClick={() => void handleDynamicExport('xlsx', 'active')}>
+                Excel (.xlsx) — Kolom Aktif
+              </button>
+              <button type="button" onClick={() => void handleDynamicExport('xlsx', 'all')}>
+                Excel (.xlsx) — Semua Kolom
+              </button>
+              <button type="button" onClick={() => void handleDynamicExport('csv', 'active')}>
+                CSV (.csv) — Kolom Aktif
+              </button>
+              <button type="button" onClick={() => void handleDynamicExport('csv', 'all')}>
+                CSV (.csv) — Semua Kolom
+              </button>
+              <div className="export-dropdown-divider" />
+              <button type="button" onClick={() => { setExportMenuOpen(false); onExport() }}>
+                Buka Halaman Laporan Lengkap
+              </button>
+            </div>
+          )}
+        </div>
 
         <button type="button" className="btn-primary" onClick={onAdd}>
           <Plus size={16} /> Tambah tamu
         </button>
       </div>
+
+      {showColumnModal && eventId && (
+        <ColumnSettingsModal
+          eventId={eventId}
+          allColumns={allColumns}
+          initialPreferences={columnPreferences}
+          onClose={() => setShowColumnModal(false)}
+          onSaved={onTableConfigSaved}
+        />
+      )}
 
       {showImport && eventId && (
         <GuestImportModal
@@ -1818,11 +2050,11 @@ function GuestsPage({
             <div className="guest-list-title-row">
               <h3>Daftar seluruh tamu</h3>
               <span className="guest-count-pill">
-                <Users size={12} /> {guests.length} / {totalGuestsCount} tamu
+                <Users size={12} /> {displayedGuests.length} / {totalGuestsCount} tamu
               </span>
             </div>
             <p>
-              Kelola undangan, status kehadiran, dan pemilihan tamu pada acara aktif
+              Kelola undangan, status kehadiran, dan isian form tamu pada acara aktif
               {categoryFilter !== 'all' ? ` · Kategori: ${categoryFilter}` : ''}
               {statusFilter !== 'all' ? ` · Status: ${statusFilter}` : ''}
             </p>
@@ -1881,6 +2113,23 @@ function GuestsPage({
               </select>
             </div>
 
+            {dropdownFilterFields.map(field => (
+              <div key={field.id} className="guest-filter-group">
+                <label className="guest-filter-label" htmlFor={`custom-filter-${field.id}`}>{field.label}:</label>
+                <select
+                  id={`custom-filter-${field.id}`}
+                  className="stats-category-select"
+                  value={customFilters[field.id] || 'all'}
+                  onChange={e => setCustomFilters(prev => ({ ...prev, [field.id]: e.target.value }))}
+                >
+                  <option value="all">Semua {field.label}</option>
+                  {(field.options || []).map((opt, idx) => (
+                    <option key={idx} value={opt}>{opt}</option>
+                  ))}
+                </select>
+              </div>
+            ))}
+
             {activeFilterCount > 0 && (
               <button
                 type="button"
@@ -1888,6 +2137,7 @@ function GuestsPage({
                 onClick={() => {
                   setStatusFilter('all')
                   setCategoryFilter('all')
+                  setCustomFilters({})
                 }}
               >
                 <RotateCcw size={13} /> Reset filter
@@ -1897,8 +2147,9 @@ function GuestsPage({
         )}
 
         <GuestTable
-          guests={guests}
+          guests={displayedGuests}
           orderedCategories={categories}
+          visibleColumns={visibleColumns}
           onCheckin={onCheckin}
           onInvite={onInvite}
           onDelete={onDelete}
@@ -1910,6 +2161,7 @@ function GuestsPage({
 function GuestTable({
   guests,
   orderedCategories,
+  visibleColumns,
   compact = false,
   onCheckin,
   onInvite,
@@ -1917,6 +2169,7 @@ function GuestTable({
 }: {
   guests: Guest[]
   orderedCategories?: string[]
+  visibleColumns?: DynamicColumnDef[]
   compact?: boolean
   onCheckin?: (id: string) => void
   onInvite?: (guest: Guest) => void
@@ -1945,6 +2198,23 @@ function GuestTable({
   function toggleAll() {
     setSelectedIds(allSelected ? [] : guests.map(g => g.id))
   }
+
+  const columnsToRender: DynamicColumnDef[] = visibleColumns ?? (
+    compact
+      ? [
+          { key: 'name', label: 'Nama Tamu' },
+          { key: 'category', label: 'Kategori' },
+          { key: 'status', label: 'Status' },
+          { key: 'checkedInAt', label: 'Waktu' },
+        ]
+      : [
+          { key: 'name', label: 'Nama Tamu' },
+          { key: 'category', label: 'Kategori' },
+          { key: 'source', label: 'Sumber' },
+          { key: 'status', label: 'Status' },
+          { key: 'checkedInAt', label: 'Waktu' },
+        ]
+  )
 
   return (
     <div>
@@ -2000,11 +2270,9 @@ function GuestTable({
           <thead>
             <tr>
               {!compact && <th>PILIH</th>}
-              <th>NAMA TAMU</th>
-              <th>KATEGORI</th>
-              {!compact && <th>SUMBER</th>}
-              <th>STATUS</th>
-              <th>WAKTU</th>
+              {columnsToRender.map(col => (
+                <th key={col.key}>{col.label.toUpperCase()}</th>
+              ))}
               {!compact && <th>AKSI</th>}
             </tr>
           </thead>
@@ -2031,42 +2299,56 @@ function GuestTable({
                   </td>
                 )}
 
-                <td>
-                  <div className="table-person">
-                    <div className="guest-avatar">
-                      {g.name.split(' ').slice(0, 2).map(n => n[0]).join('').toUpperCase()}
-                    </div>
-                    <div>
-                      <strong>{g.name}</strong>
-                      <small>{g.invitationCode}</small>
-                    </div>
-                  </div>
-                </td>
-
-                <td><CategoryBadge category={g.category} orderedCategories={orderedCategories} /></td>
-
-                {!compact && (
-                  <td><span className="source-label">{g.source}</span></td>
-                )}
-
-                <td><StatusBadge status={g.status} /></td>
-
-                <td>
-  <span className="time-label">
-    {g.checkedInAt
-      ? new Date(g.checkedInAt).toLocaleString('id-ID', {
-          day: '2-digit',
-          month: 'short',
-          year: 'numeric',
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-          hour12: false
-        })
-      : '—'
-    }
-  </span>
-</td>
+                {columnsToRender.map(col => {
+                  if (col.key === 'name') {
+                    return (
+                      <td key={col.key}>
+                        <div className="table-person">
+                          <div className="guest-avatar">
+                            {g.name.split(' ').slice(0, 2).map(n => n[0]).join('').toUpperCase()}
+                          </div>
+                          <div>
+                            <strong>{g.name}</strong>
+                            <small>{g.invitationCode}</small>
+                          </div>
+                        </div>
+                      </td>
+                    )
+                  }
+                  if (col.key === 'category') {
+                    return (
+                      <td key={col.key}>
+                        <CategoryBadge category={g.category} orderedCategories={orderedCategories} />
+                      </td>
+                    )
+                  }
+                  if (col.key === 'source') {
+                    return (
+                      <td key={col.key}>
+                        <span className="source-label">{g.source}</span>
+                      </td>
+                    )
+                  }
+                  if (col.key === 'status') {
+                    return (
+                      <td key={col.key}>
+                        <StatusBadge status={g.status} />
+                      </td>
+                    )
+                  }
+                  if (col.key === 'checkedInAt') {
+                    return (
+                      <td key={col.key}>
+                        <span className="time-label">{getGuestColumnText(g, 'checkedInAt')}</span>
+                      </td>
+                    )
+                  }
+                  return (
+                    <td key={col.key}>
+                      <span>{getGuestColumnText(g, col.key)}</span>
+                    </td>
+                  )
+                })}
 
                 {!compact && (
                   <td>

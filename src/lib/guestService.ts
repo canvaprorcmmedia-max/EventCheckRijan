@@ -14,6 +14,7 @@ type GuestRow = {
   source: string
   created_at: string
   checked_in_at: string | null
+  custom_responses?: Record<string, unknown> | null
 }
 
 type SupabaseInsertError = {
@@ -92,7 +93,8 @@ function mapGuest(row: GuestRow): Guest {
     inviteToken: row.invite_token,
     status,
     source: row.source === 'Walk-in' ? 'Walk-in' : 'Undangan',
-    checkedInAt: row.checked_in_at ?? undefined
+    checkedInAt: row.checked_in_at ?? undefined,
+    customResponses: row.custom_responses ?? undefined
   }
 }
 
@@ -108,7 +110,8 @@ const GUEST_SELECT = `
   status,
   source,
   created_at,
-  checked_in_at
+  checked_in_at,
+  custom_responses
 `
 
 export async function getGuestsByEvent(
