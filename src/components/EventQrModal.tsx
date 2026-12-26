@@ -6,6 +6,8 @@ import {
   Download,
   ExternalLink,
   QrCode,
+  UserCheck,
+  UserPlus,
   X,
 } from 'lucide-react'
 
@@ -19,9 +21,18 @@ export type QrEventSummary = {
   public_slug?: string | null
 }
 
+type QrMode = 'checkin' | 'portal'
+
+function resolveSlug(event: QrEventSummary): string {
+  return event.public_slug?.trim() || event.portal_slug?.trim() || event.id
+}
+
 export function getPublicCheckinUrl(event: QrEventSummary): string {
-  const slug = event.public_slug?.trim() || event.portal_slug?.trim() || event.id
-  return `${window.location.origin}/event/${encodeURIComponent(slug)}/checkin`
+  return `${window.location.origin}/event/${encodeURIComponent(resolveSlug(event))}/checkin`
+}
+
+export function getPublicPortalCheckinUrl(event: QrEventSummary): string {
+  return `${window.location.origin}/event/${encodeURIComponent(resolveSlug(event))}/portal`
 }
 
 export default function EventQrModal({
@@ -31,21 +42,25 @@ export default function EventQrModal({
   event: QrEventSummary
   onClose: () => void
 }) {
+  const [mode, setMode] = useState<QrMode>('portal')
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState('')
   const [downloading, setDownloading] = useState(false)
 
-  const checkinUrl = getPublicCheckinUrl(event)
+  const targetUrl =
+    mode === 'checkin' ? getPublicCheckinUrl(event) : getPublicPortalCheckinUrl(event)
+
+  const qrSvgId = mode === 'checkin' ? 'event-checkin-qr-svg' : 'event-portal-qr-svg'
 
   async function handleCopy() {
     setError('')
     try {
-      await navigator.clipboard.writeText(checkinUrl)
+      await navigator.clipboard.writeText(targetUrl)
       setCopied(true)
       window.setTimeout(() => setCopied(false), 2200)
     } catch {
       const input = document.createElement('textarea')
-      input.value = checkinUrl
+      input.value = targetUrl
       input.setAttribute('readonly', '')
       input.style.position = 'fixed'
       input.style.opacity = '0'
@@ -64,17 +79,17 @@ export default function EventQrModal({
 
   function handleOpenForm() {
     if (event.status !== 'active') {
-      setError('Event harus berstatus Aktif agar tamu dapat membuka halaman check-in publik.')
+      setError('Event harus berstatus Aktif agar tamu dapat membuka halaman publik ini.')
       return
     }
-    window.open(checkinUrl, '_blank', 'noopener,noreferrer')
+    window.open(targetUrl, '_blank', 'noopener,noreferrer')
   }
 
   async function handleDownloadPng() {
     setError('')
     setDownloading(true)
     try {
-      const svgEl = document.getElementById('event-checkin-qr-svg')
+      const svgEl = document.getElementById(qrSvgId)
       if (!svgEl) throw new Error('Elemen QR tidak ditemukan.')
 
       const serializer = new XMLSerializer()
@@ -90,7 +105,6 @@ export default function EventQrModal({
           qrImg.src = svgUrl
         })
 
-        // Canvas resolusi tinggi siap cetak (1200 x 1500 px)
         const width = 1200
         const height = 1500
         const canvas = document.createElement('canvas')
@@ -99,25 +113,27 @@ export default function EventQrModal({
         const ctx = canvas.getContext('2d')
         if (!ctx) throw new Error('Canvas tidak tersedia.')
 
-        // Background putih bersih
         ctx.fillStyle = '#ffffff'
         ctx.fillRect(0, 0, width, height)
 
         // Header banner hijau emerald
-        ctx.fillStyle = '#168456'
+        ctx.fillStyle = mode === 'portal' ? '#0f5f3d' : '#168456'
         ctx.fillRect(0, 0, width, 240)
 
         ctx.fillStyle = '#d1fae5'
         ctx.font = 'bold 28px Inter, system-ui, sans-serif'
         ctx.textAlign = 'center'
-        ctx.fillText('CHECK-IN MANDIRI TAMU', width / 2, 90)
+        ctx.fillText(
+          mode === 'portal' ? 'PORTAL CHECK-IN TAMU TERDAFTAR' : 'REGISTRASI & CHECK-IN TAMU BARU',
+          width / 2,
+          90
+        )
 
         ctx.fillStyle = '#ffffff'
         ctx.font = 'bold 46px Inter, system-ui, sans-serif'
         const displayName = event.name.length > 36 ? `${event.name.slice(0, 33)}...` : event.name
         ctx.fillText(displayName, width / 2, 165)
 
-        // Sub-info tanggal & lokasi
         const metaParts: string[] = []
         if (event.event_date) {
           metaParts.push(
@@ -135,7 +151,6 @@ export default function EventQrModal({
           ctx.fillText(metaParts.join('  •  '), width / 2, 315)
         }
 
-        // Bingkai QR
         const qrSize = 760
         const qrX = (width - qrSize) / 2
         const qrY = 380
@@ -145,14 +160,19 @@ export default function EventQrModal({
 
         ctx.drawImage(qrImg, qrX, qrY, qrSize, qrSize)
 
-        // Footer instruksi
         ctx.fillStyle = '#172b4d'
         ctx.font = 'bold 34px Inter, system-ui, sans-serif'
-        ctx.fillText('Scan QR Code untuk Registrasi & Check-in', width / 2, 1265)
+        ctx.fillText(
+          mode === 'portal'
+            ? 'Scan QR untuk Cari Nama & Check-in Mandiri'
+            : 'Scan QR Code untuk Registrasi & Check-in',
+          width / 2,
+          1265
+        )
 
         ctx.fillStyle = '#64748b'
         ctx.font = '400 24px Inter, system-ui, sans-serif'
-        ctx.fillText(checkinUrl, width / 2, 1320)
+        ctx.fillText(targetUrl, width / 2, 1320)
 
         ctx.fillStyle = '#168456'
         ctx.font = 'bold 24px Inter, system-ui, sans-serif'
@@ -162,7 +182,7 @@ export default function EventQrModal({
         const link = document.createElement('a')
         const safeName = event.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'event'
         link.href = pngUrl
-        link.download = `qr-checkin-${safeName}.png`
+        link.download = `qr-${mode === 'portal' ? 'portal-tamu' : 'registrasi'}-${safeName}.png`
         link.click()
       } finally {
         URL.revokeObjectURL(svgUrl)
@@ -176,20 +196,52 @@ export default function EventQrModal({
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="qr-modal-title">
-      <div className="modal qr-tamu-modal">
+      <div className="modal qr-tamu-modal" style={{ width: 'min(100%, 540px)' }}>
         <div className="modal-head">
           <div>
-            <h2 id="qr-modal-title">QR Tamu — Registrasi &amp; Check-in Mandiri</h2>
-            <p>{event.name}</p>
+            <h2 id="qr-modal-title">QR Tamu — {event.name}</h2>
+            <p>Pilih QR Portal Check-in untuk tamu terdaftar atau QR Registrasi Baru.</p>
           </div>
           <button type="button" className="icon-button" onClick={onClose} aria-label="Tutup">
             <X size={18} />
           </button>
         </div>
 
+        <div className="qr-mode-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'portal'}
+            className={`qr-mode-tab ${mode === 'portal' ? 'is-active' : ''}`}
+            onClick={() => {
+              setMode('portal')
+              setCopied(false)
+              setError('')
+            }}
+          >
+            <UserCheck size={15} />
+            <span>QR Portal Tamu Terdaftar</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'checkin'}
+            className={`qr-mode-tab ${mode === 'checkin' ? 'is-active' : ''}`}
+            onClick={() => {
+              setMode('checkin')
+              setCopied(false)
+              setError('')
+            }}
+          >
+            <UserPlus size={15} />
+            <span>QR Registrasi Baru</span>
+          </button>
+        </div>
+
         {event.status !== 'active' && (
           <div className="events-message events-error" style={{ marginBottom: 14 }}>
-            Event ini berstatus <strong>{event.status}</strong>. Aktifkan event agar tamu dapat melakukan check-in melalui QR ini.
+            Event ini berstatus <strong>{event.status}</strong>. Aktifkan event agar tamu dapat mengakses halaman ini.
           </div>
         )}
 
@@ -201,18 +253,24 @@ export default function EventQrModal({
 
         <div className="qr-tamu-preview-box">
           <div className="qr-tamu-badge">
-            <QrCode size={14} /> SCAN UNTUK CHECK-IN
+            <QrCode size={14} />
+            {mode === 'portal' ? 'PORTAL CHECK-IN PRIVAT' : 'FORM REGISTRASI BARU'}
           </div>
+          <p className="qr-tamu-desc">
+            {mode === 'portal'
+              ? 'Dipakai tamu yang sudah terdaftar (Excel / sudah daftar) untuk cari nama & check-in mandiri.'
+              : 'Dipakai tamu baru untuk mengisi form dinamis dan langsung tercatat hadir.'}
+          </p>
           <div className="invite-qr">
             <QRCodeSVG
-              id="event-checkin-qr-svg"
-              value={checkinUrl}
-              size={210}
+              id={qrSvgId}
+              value={targetUrl}
+              size={205}
               level="H"
               includeMargin
             />
           </div>
-          <p className="qr-tamu-url" title={checkinUrl}>{checkinUrl}</p>
+          <p className="qr-tamu-url" title={targetUrl}>{targetUrl}</p>
         </div>
 
         <div className="qr-tamu-actions">
@@ -227,7 +285,7 @@ export default function EventQrModal({
             onClick={handleOpenForm}
             disabled={event.status !== 'active'}
           >
-            <ExternalLink size={15} /> Buka Halaman Form
+            <ExternalLink size={15} /> {mode === 'portal' ? 'Buka Portal' : 'Buka Form'}
           </button>
 
           <button

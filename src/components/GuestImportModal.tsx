@@ -1,4 +1,3 @@
-
 import { useState } from 'react'
 import ExcelJS from 'exceljs'
 import { Download, FileSpreadsheet, Upload, X, CheckCircle2, AlertCircle } from 'lucide-react'
@@ -17,6 +16,83 @@ type Props = {
   onImported: () => Promise<void>
 }
 
+const KNOWN_HEADER_KEY_MAP: Record<string, string> = {
+  'no': 'no',
+  'no asal': 'no_asal',
+  'no. asal': 'no_asal',
+  'sumber data': 'sumber_data',
+  'nama': 'nama',
+  'nama tamu': 'nama',
+  'nama lengkap': 'nama',
+  "duf'ah": 'dufah',
+  'dufah': 'dufah',
+  'almamater': 'almamater',
+  'instansi': 'instansi',
+  'kab./kota': 'kab_kota',
+  'kab/kota': 'kab_kota',
+  'kota': 'kab_kota',
+  'alamat lengkap': 'alamat_lengkap',
+  'alamat': 'alamat_lengkap',
+  'ttl': 'ttl',
+  'no. telepon': 'no_telepon',
+  'no telepon': 'no_telepon',
+  'no. hp': 'no_telepon',
+  'no hp': 'no_telepon',
+  'no whatsapp': 'no_telepon',
+  'donasi multaqo (rb)': 'donasi_multaqo',
+  'donasi multaqo': 'donasi_multaqo',
+  'kta (rb)': 'kta',
+  'kta': 'kta',
+  'foto kta': 'foto_kta',
+  'kategori': 'kategori',
+  'kelompok tamu': 'kelompok_tamu',
+}
+
+function normalizeHeaderKey(rawHeader: string): string {
+  const lower = rawHeader.trim().toLowerCase().replace(/\s+/g, ' ')
+  if (KNOWN_HEADER_KEY_MAP[lower]) return KNOWN_HEADER_KEY_MAP[lower]
+  return lower
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_|_$/g, '') || 'kolom'
+}
+
+function cellToString(cell: ExcelJS.Cell): string {
+  const val = cell.value
+  if (val === null || val === undefined) return ''
+  if (typeof val === 'object') {
+    if ('text' in val && typeof val.text === 'string') return val.text.trim()
+    if ('result' in val && val.result !== undefined && val.result !== null) return String(val.result).trim()
+    if ('richText' in val && Array.isArray(val.richText)) {
+      return val.richText.map(rt => rt.text || '').join('').trim()
+    }
+  }
+  return (cell.text || String(val)).trim()
+}
+
+function parseCsvLine(line: string): string[] {
+  const result: string[] = []
+  let current = ''
+  let inQuotes = false
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"'
+        i++
+      } else {
+        inQuotes = !inQuotes
+      }
+    } else if (ch === ',' && !inQuotes) {
+      result.push(current.trim())
+      current = ''
+    } else {
+      current += ch
+    }
+  }
+  result.push(current.trim())
+  return result
+}
+
 export default function GuestImportModal({
   eventId,
   existingGuests,
@@ -24,7 +100,9 @@ export default function GuestImportModal({
   onImported
 }: Props) {
   const [rows, setRows] = useState<GuestImportRow[]>([])
+  const [detectedColumns, setDetectedColumns] = useState<string[]>([])
   const [errors, setErrors] = useState<string[]>([])
+  const [duplicateNote, setDuplicateNote] = useState('')
   const [loading, setLoading] = useState(false)
   const [message, setMessage] = useState('')
   const [fileName, setFileName] = useState('')
@@ -75,7 +153,7 @@ export default function GuestImportModal({
       ['Kategori: bebas diisi sesuai kebutuhan acara, contoh: VVIP, WISUDAWAN, DOSEN, PANITIA, ORANG TUA, atau nama lainnya.'],
       ['Kelompok Tamu: boleh dikosongkan'],
       ['Kategori tidak dibatasi daftar bawaan aplikasi.'],
-      ['Hapus atau ganti data contoh sebelum mengimpor.']
+      ['Anda juga dapat mengunggah file Excel kustom (seperti Data_Gabungan_Multaqo_Al_Ahgaff.xlsx) dengan kolom Nama di baris header mana saja.']
     ])
 
     const buffer = await workbook.xlsx.writeBuffer()
@@ -91,94 +169,149 @@ export default function GuestImportModal({
     URL.revokeObjectURL(url)
   }
 
+  function processMatrix(matrix: string[][]) {
+    let headerRowIdx = -1
+    const maxScan = Math.min(matrix.length, 20)
+
+    for (let r = 0; r < maxScan; r++) {
+      const normalizedCells = matrix[r].map(c => normalizeHeaderKey(c))
+      if (normalizedCells.includes('nama')) {
+        headerRowIdx = r
+        break
+      }
+    }
+
+    if (headerRowIdx === -1) {
+      setErrors([
+        'Baris header dengan kolom "Nama" atau "Nama Tamu" tidak ditemukan pada 20 baris pertama.'
+      ])
+      return
+    }
+
+    const rawHeaders = matrix[headerRowIdx]
+    const mappedKeys = rawHeaders.map(h => normalizeHeaderKey(h))
+    const colLabels = rawHeaders.map((h, i) => h.trim() || `Kolom ${i + 1}`)
+
+    const nameIdx = mappedKeys.indexOf('nama')
+    const instIdx = mappedKeys.findIndex(k => k === 'almamater' || k === 'instansi')
+    const catIdx = mappedKeys.findIndex(k => k === 'kategori' || k === 'sumber_data')
+    const groupIdx = mappedKeys.findIndex(k => k === 'kelompok_tamu' || k === 'dufah')
+
+    const imported: GuestImportRow[] = []
+    const validationErrors: string[] = []
+    const existingSet = new Set(existingGuests.map(g => g.name.trim().toLowerCase()))
+    const seenInFile = new Set<string>()
+    let duplicateCount = 0
+
+    for (let r = headerRowIdx + 1; r < matrix.length; r++) {
+      const rowValues = matrix[r]
+      const hasAnyValue = rowValues.some(v => v.trim() !== '')
+      if (!hasAnyValue) continue
+
+      const name = (rowValues[nameIdx] || '').trim()
+      if (!name) {
+        continue
+      }
+
+      const institution = instIdx >= 0 ? (rowValues[instIdx] || '').trim() : ''
+      const category = (catIdx >= 0 ? (rowValues[catIdx] || '').trim() : '') || 'Reguler'
+      const guestGroup = groupIdx >= 0 ? (rowValues[groupIdx] || '').trim() : ''
+
+      const customResponses: Record<string, unknown> = {}
+      for (let c = 0; c < mappedKeys.length; c++) {
+        const key = mappedKeys[c]
+        const val = (rowValues[c] || '').trim()
+        if (!val) continue
+        if (key === 'no' || key === 'nama') continue
+        customResponses[key] = val
+      }
+
+      const lowerName = name.toLowerCase()
+      if (existingSet.has(lowerName) || seenInFile.has(lowerName)) {
+        duplicateCount++
+      }
+      seenInFile.add(lowerName)
+
+      imported.push({
+        name,
+        institution,
+        category,
+        guestGroup,
+        customResponses,
+      })
+    }
+
+    if (duplicateCount > 0) {
+      setDuplicateNote(
+        `Catatan: terdapat ${duplicateCount} nama yang sama dengan data yang sudah ada/di dalam file. Data tetap dapat diimpor; di QR Portal tamu dengan nama sama akan diminta konfirmasi Kab./Kota atau Almamater.`
+      )
+    }
+
+    setDetectedColumns(colLabels.filter(Boolean))
+    setRows(imported)
+    setErrors(validationErrors)
+
+    if (!imported.length && !validationErrors.length) {
+      setErrors(['Tidak ditemukan data tamu yang valid setelah baris header.'])
+    }
+  }
+
   async function handleFile(file?: File) {
     if (!file) return
 
     setRows([])
+    setDetectedColumns([])
     setErrors([])
+    setDuplicateNote('')
     setMessage('')
     setFileName(file.name)
 
-    if (!file.name.toLowerCase().endsWith('.xlsx')) {
-      setErrors(['Gunakan file Excel dengan format .xlsx'])
+    const lowerName = file.name.toLowerCase()
+    const isXlsx = lowerName.endsWith('.xlsx')
+    const isCsv = lowerName.endsWith('.csv')
+
+    if (!isXlsx && !isCsv) {
+      setErrors(['Gunakan file Excel (.xlsx) atau CSV (.csv).'])
       return
     }
 
     try {
+      if (isCsv) {
+        const text = await file.text()
+        const lines = text.split(/\r?\n/).filter(l => l.trim() !== '')
+        const matrix = lines.map(parseCsvLine)
+        processMatrix(matrix)
+        return
+      }
+
       const workbook = new ExcelJS.Workbook()
       await workbook.xlsx.load(await file.arrayBuffer())
 
       const sheet = workbook.getWorksheet('DATA TAMU') || workbook.worksheets[0]
 
       if (!sheet) {
-        setErrors(['Worksheet DATA TAMU tidak ditemukan.'])
+        setErrors(['Worksheet tidak ditemukan pada file Excel.'])
         return
       }
 
-      const headers = ['Nama Tamu', 'Instansi', 'Kategori', 'Kelompok Tamu']
-      const actualHeaders = headers.map((_, index) =>
-        String(sheet.getRow(1).getCell(index + 1).value || '').trim()
-      )
+      const matrix: string[][] = []
+      const colCount = Math.max(sheet.columnCount || 0, 15)
 
-      if (!headers.every((header, index) => header === actualHeaders[index])) {
-        setErrors([
-          'Header kolom tidak sesuai. Gunakan template resmi EventCheckRijan.'
-        ])
-        return
-      }
-
-      const imported: GuestImportRow[] = []
-      const validationErrors: string[] = []
-      const seenNames = new Set(
-        existingGuests.map(guest => guest.name.trim().toLowerCase())
-      )
-
-      sheet.eachRow((row, rowNumber) => {
-        if (rowNumber === 1) return
-
-        const name = String(row.getCell(1).text || '').trim()
-        const institution = String(row.getCell(2).text || '').trim()
-        const categoryText = String(row.getCell(3).text || '').trim()
-        const guestGroup = String(row.getCell(4).text || '').trim()
-
-        if (!name && !institution && !categoryText && !guestGroup) return
-
-        if (!name) {
-          validationErrors.push(`Baris ${rowNumber}: Nama Tamu wajib diisi.`)
-          return
+      sheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+        while (matrix.length < rowNumber - 1) {
+          matrix.push([])
         }
-
-        if (!categoryText) {
-          validationErrors.push(`Baris ${rowNumber}: Kategori wajib diisi.`)
-          return
+        const cells: string[] = []
+        for (let c = 1; c <= colCount; c++) {
+          cells.push(cellToString(row.getCell(c)))
         }
-
-        const normalizedName = name.toLowerCase()
-
-        if (seenNames.has(normalizedName)) {
-          validationErrors.push(`Baris ${rowNumber}: Nama "${name}" terdeteksi ganda.`)
-          return
-        }
-
-        seenNames.add(normalizedName)
-
-        imported.push({
-          name,
-          institution,
-          category: categoryText,
-          guestGroup
-        })
+        matrix.push(cells)
       })
 
-      setRows(imported)
-      setErrors(validationErrors)
-
-      if (!imported.length && !validationErrors.length) {
-        setErrors(['Tidak ditemukan data tamu pada file.'])
-      }
+      processMatrix(matrix)
     } catch (error) {
       console.error(error)
-      setErrors(['File Excel gagal dibaca. Periksa format file.'])
+      setErrors(['File gagal dibaca. Pastikan format .xlsx atau .csv valid.'])
     }
   }
 
@@ -191,7 +324,7 @@ export default function GuestImportModal({
     try {
       await importGuestsToEvent(eventId, rows)
       await onImported()
-      setMessage(`${rows.length} tamu berhasil diimpor.`)
+      setMessage(`${rows.length} tamu berhasil diimpor ke Supabase.`)
       setRows([])
     } catch (error) {
       setMessage(
@@ -208,31 +341,43 @@ export default function GuestImportModal({
      <section className="panel guest-import-panel">
         <div className="modal-header">
           <div>
-            <h2>Import Data Tamu</h2>
-            <p>Upload dan periksa data sebelum disimpan.</p>
+            <h2>Import Excel / CSV Data Tamu</h2>
+            <p>Mendukung template EventCheckRijan maupun file Excel peserta kustom (auto-deteksi baris header Nama).</p>
           </div>
           <button className="icon-button" onClick={onClose}>
             <X size={20} />
           </button>
         </div>
 
-        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 18 }}>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 14 }}>
           <button className="btn-secondary" onClick={() => void downloadTemplate()}>
             <Download size={16} /> Download Template Excel
           </button>
 
           <label className="btn-primary" style={{ cursor: 'pointer' }}>
-            <Upload size={16} /> Pilih File Excel
+            <Upload size={16} /> Pilih File Excel / CSV
             <input
               type="file"
-              accept=".xlsx"
+              accept=".xlsx,.csv"
               hidden
               onChange={event => void handleFile(event.target.files?.[0])}
             />
           </label>
         </div>
 
-        {fileName && <p>File: {fileName}</p>}
+        {fileName && (
+          <p style={{ fontSize: 12, color: '#475569', marginBottom: 8 }}>
+            File: <strong>{fileName}</strong>
+            {detectedColumns.length > 0 && ` · ${detectedColumns.length} kolom terdeteksi`}
+          </p>
+        )}
+
+        {duplicateNote && (
+          <div className="notice" style={{ background: '#fffbeb', borderColor: '#fde68a', color: '#92400e', marginBottom: 10 }}>
+            <AlertCircle size={17} />
+            <span>{duplicateNote}</span>
+          </div>
+        )}
 
         {errors.length > 0 && (
           <div className="notice notice-error">
@@ -256,7 +401,7 @@ export default function GuestImportModal({
           <div className="panel-heading">
             <div>
               <h3><FileSpreadsheet size={17} /> Preview Data Tamu</h3>
-              <p>{rows.length} data siap diperiksa</p>
+              <p>{rows.length} data siap diimpor (menampilkan maksimal 50 baris pertama di preview)</p>
             </div>
           </div>
 
@@ -264,19 +409,21 @@ export default function GuestImportModal({
             <table>
               <thead>
                 <tr>
-                  <th>Nama Tamu</th>
-                  <th>Instansi</th>
-                  <th>Kategori</th>
-                  <th>Kelompok Tamu</th>
+                  <th>Nama</th>
+                  <th>Almamater / Instansi</th>
+                  <th>Duf&apos;ah / Kelompok</th>
+                  <th>Kab./Kota</th>
+                  <th>Kategori / Sumber</th>
                 </tr>
               </thead>
               <tbody>
-                {rows.map((guest, index) => (
+                {rows.slice(0, 50).map((guest, index) => (
                   <tr key={index}>
                     <td>{guest.name}</td>
-                    <td>{guest.institution}</td>
+                    <td>{guest.institution || '—'}</td>
+                    <td>{String(guest.customResponses?.dufah || guest.guestGroup || '—')}</td>
+                    <td>{String(guest.customResponses?.kab_kota || '—')}</td>
                     <td>{guest.category}</td>
-                    <td>{guest.guestGroup}</td>
                   </tr>
                 ))}
               </tbody>

@@ -1770,6 +1770,29 @@ function getGuestColumnText(guest: Guest, colKey: string): string {
   return '—'
 }
 
+const IMPORTED_FIELD_LABELS: Record<string, string> = {
+  no_asal: 'No. Asal',
+  sumber_data: 'Sumber Data',
+  dufah: "Duf'ah",
+  almamater: 'Almamater',
+  kab_kota: 'Kab./Kota',
+  alamat_lengkap: 'Alamat Lengkap',
+  ttl: 'TTL',
+  no_telepon: 'No. Telepon',
+  donasi_multaqo: 'Donasi Multaqo (rb)',
+  kta: 'KTA (rb)',
+  foto_kta: 'Foto KTA',
+}
+
+function formatCustomFieldLabel(key: string): string {
+  if (IMPORTED_FIELD_LABELS[key]) return IMPORTED_FIELD_LABELS[key]
+  return key
+    .split('_')
+    .filter(Boolean)
+    .map(part => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ')
+}
+
 const CORE_GUEST_COLUMNS: DynamicColumnDef[] = [
   { key: 'name', label: 'Nama Tamu' },
   { key: 'institution', label: 'Instansi' },
@@ -1843,15 +1866,33 @@ function GuestsPage({
   )
 
   const allColumns: DynamicColumnDef[] = useMemo(() => {
-    const customCols: DynamicColumnDef[] = formFields
+    const formCols: DynamicColumnDef[] = formFields
       .filter(f => f.id !== 'nama_lengkap')
       .map(f => ({
         key: `field:${f.id}`,
         label: f.label,
         isCustom: true,
       }))
-    return [...CORE_GUEST_COLUMNS, ...customCols]
-  }, [formFields])
+
+    const knownKeys = new Set(formFields.map(f => f.id))
+    const extraKeys = new Set<string>()
+    for (const g of guests) {
+      if (!g.customResponses) continue
+      for (const k of Object.keys(g.customResponses)) {
+        if (k !== 'nama_lengkap' && !knownKeys.has(k)) {
+          extraKeys.add(k)
+        }
+      }
+    }
+
+    const extraCols: DynamicColumnDef[] = Array.from(extraKeys).map(k => ({
+      key: `field:${k}`,
+      label: formatCustomFieldLabel(k),
+      isCustom: true,
+    }))
+
+    return [...CORE_GUEST_COLUMNS, ...formCols, ...extraCols]
+  }, [formFields, guests])
 
   const columnPreferences: TableColumnPreference[] = useMemo(() => {
     const fromDb = normalizeTableConfig(activeEvent?.table_config).columns
@@ -1985,7 +2026,7 @@ function GuestsPage({
         </button>
 
         <button type="button" className="action-pill action-pill--info action-pill--lg" onClick={onImport}>
-          <Upload size={16} /> Import data
+          <Upload size={16} /> Import Excel/CSV
         </button>
 
         <div className="export-dropdown-wrap">

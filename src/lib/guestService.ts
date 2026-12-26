@@ -135,6 +135,7 @@ export type GuestImportRow = {
   institution: string
   category: GuestCategory
   guestGroup: string
+  customResponses?: Record<string, unknown>
 }
 
 function createGuestRow(eventId: string, guest: GuestImportRow) {
@@ -148,7 +149,8 @@ function createGuestRow(eventId: string, guest: GuestImportRow) {
     // Token QR dibuat terpisah dari kode pencarian portal.
     invite_token: globalThis.crypto.randomUUID(),
     status: 'Belum hadir',
-    source: 'Undangan'
+    source: 'Undangan',
+    custom_responses: guest.customResponses ?? {}
   }
 }
 

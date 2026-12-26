@@ -4,12 +4,14 @@ import App from './App'
 import AuthGate from './components/AuthGate'
 import PortalPage from './components/PortalPage'
 import PublicEventCheckinPage from './components/PublicEventCheckinPage'
+import PublicEventPortalPage from './components/PublicEventPortalPage'
 import './index.css'
 import './ui-enhancements.css'
 
 const pathname = window.location.pathname
 const isPortalRoute = pathname.startsWith('/portal/')
 const isPublicEventCheckinRoute = /^\/event\/[^/]+\/checkin\/?$/i.test(pathname)
+const isPublicEventPortalRoute = /^\/event\/[^/]+\/portal\/?$/i.test(pathname)
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
@@ -17,6 +19,8 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
       <PortalPage />
     ) : isPublicEventCheckinRoute ? (
       <PublicEventCheckinPage />
+    ) : isPublicEventPortalRoute ? (
+      <PublicEventPortalPage />
     ) : (
       <AuthGate>
         <App />
